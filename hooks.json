@@ -1,0 +1,11 @@
+{
+  "family-quota-tracker": {
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/core-runner.mjs --antigravity-hook",
+        "timeout": 5
+      }
+    ]
+  }
+}

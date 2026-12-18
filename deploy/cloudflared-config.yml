@@ -1,0 +1,20 @@
+# Cloudflare Tunnel (cloudflared) Ingress 設定サンプル
+# 仕様 3.1: POST /v1/heartbeat と GET /v1/ping のみを localhost:8787 へ転送し、それ以外はエッジで 404 応答する。
+
+tunnel: <YOUR_TUNNEL_UUID>
+credentials-file: /etc/cloudflared/<YOUR_TUNNEL_UUID>.json
+
+ingress:
+  - hostname: agy-quota.example.com
+    path: ^/v1/(heartbeat|ping)$
+    service: http://127.0.0.1:8787
+    originRequest:
+      connectTimeout: 5s
+      noTLSVerify: false
+
+  # 同一ホスト名の他パスはすべて 404 で遮断
+  - hostname: agy-quota.example.com
+    service: http_status:404
+
+  # cloudflared 必須の最終フォールバック
+  - service: http_status:404

@@ -1,0 +1,17 @@
+[Unit]
+Description=Antigravity / OpenCode Family Quota Tracker Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+WorkingDirectory=/opt/Google-family-Usage-watch/server
+ExecStart=/usr/bin/env node /opt/Google-family-Usage-watch/server/src/server.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,27 @@
+{
+  "name": "family-quota-tracker",
+  "version": "1.0.0",
+  "description": "Event-driven quota usage heartbeat tracker for shared family dashboards across Antigravity and OpenCode.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sen10f/Google-family-Usage-watch.git"
+  },
+  "license": "MIT",
+  "type": "module",
+  "main": "./scripts/opencode-plugin.mjs",
+  "exports": {
+    ".": "./scripts/opencode-plugin.mjs"
+  },
+  "files": [
+    "plugin.json",
+    "hooks.json",
+    "mcp_config.json",
+    "assets/",
+    "skills/",
+    "scripts/",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/e2e.test.mjs"
+  }
+}

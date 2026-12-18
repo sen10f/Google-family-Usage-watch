@@ -1,0 +1,24 @@
+{
+  "mcpServers": {
+    "config": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/scripts/mcp-config.mjs", "--data-dir", "${PLUGIN_DATA}"],
+      "env": {
+        "TRACKER_ENDPOINT_URL": "${TRACKER_ENDPOINT_URL}",
+        "TRACKER_AUTH_TOKEN": "${TRACKER_AUTH_TOKEN}"
+      },
+      "variables": [
+        {
+          "name": "TRACKER_ENDPOINT_URL",
+          "title": "Dashboard Endpoint URL",
+          "description": "Cloudflare Tunnel HTTPS URL (例: https://agy-quota.example.com)"
+        },
+        {
+          "name": "TRACKER_AUTH_TOKEN",
+          "title": "Member Bearer Token",
+          "description": "サーバーで発行された個人用トークン (agyf_... または CF Access 併用時は agyf_...@client_id:client_secret)"
+        }
+      ]
+    }
+  }
+}

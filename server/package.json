@@ -1,0 +1,13 @@
+{
+  "name": "agy-family-tracker-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node ./src/server.mjs",
+    "members": "node ./src/manage-members.mjs"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.8.1"
+  }
+}

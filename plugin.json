@@ -1,0 +1,19 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "family-quota-tracker",
+  "displayName": "Family Quota Tracker",
+  "version": "1.0.0",
+  "description": "Event-driven quota usage heartbeat tracker for shared family dashboards across Antigravity and OpenCode.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "sen10f",
+    "url": "https://github.com/sen10f"
+  },
+  "homepage": "https://github.com/sen10f/Google-family-Usage-watch",
+  "repository": "https://github.com/sen10f/Google-family-Usage-watch",
+  "license": "MIT",
+  "keywords": ["quota", "usage", "dashboard", "family", "heartbeat"],
+  "suggestedPrompts": [
+    "Check my Family Quota Tracker connection status"
+  ]
+}
