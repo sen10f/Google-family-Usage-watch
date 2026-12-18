@@ -488,6 +488,14 @@ test("4. OpenCode standard options + /quota-setup command + bucket attribution &
     assert.ok(Math.abs(gem.delta_pct - 4.0) < 1e-6);
     assert.equal(tp.member_id, "bob");
     assert.ok(Math.abs(tp.delta_pct - 5.0) < 1e-6);
+
+    const desc = discordCalls[1].body.embeds[0].description;
+    assert.ok(desc.startsWith("```ansi\n"));
+    assert.ok(desc.includes("\u001b[1;36m■ Alice\u001b[0m"));
+    assert.ok(desc.includes("\u001b[1;33m■ Bob\u001b[0m"));
+    assert.ok(desc.includes("Alice 100%"));
+    assert.ok(desc.includes("Bob 100%"));
+    assert.equal(desc.includes("OpenCode"), false);
   } finally {
     if (prevDir === undefined) delete process.env.AGY_FAMILY_TRACKER_DIR;
     else process.env.AGY_FAMILY_TRACKER_DIR = prevDir;

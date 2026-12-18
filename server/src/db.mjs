@@ -130,13 +130,11 @@ export function openDatabase(dbPath) {
     )
   `);
 
-  const consumptionSinceStmt = db.prepare(`
-    SELECT bucket_id, member_id, client,
-           SUM(delta_pct) AS total_delta_pct,
-           SUM(invocation_count) AS attributed_invocations
+  const consumptionForBucketSinceStmt = db.prepare(`
+    SELECT member_id, SUM(delta_pct) AS total_delta_pct
     FROM consumption_logs
-    WHERE logged_unix >= ?
-    GROUP BY bucket_id, member_id, client
+    WHERE bucket_id = ? AND logged_unix >= ?
+    GROUP BY member_id
   `);
 
   const heartbeatStatsSinceStmt = db.prepare(`
@@ -172,7 +170,8 @@ export function openDatabase(dbPath) {
     getGraceHeartbeats: (fromUnix, toUnix) => graceHeartbeatsStmt.all(fromUnix, toUnix),
     markHeartbeatsConsumed: (cycleId, maxId) => markHeartbeatsConsumedStmt.run(cycleId, maxId),
     insertConsumption: (row) => insertConsumptionStmt.run(row),
-    getConsumptionSince: (sinceUnix) => consumptionSinceStmt.all(sinceUnix),
+    getConsumptionForBucketSince: (bucketId, sinceUnix) =>
+      consumptionForBucketSinceStmt.all(bucketId, sinceUnix),
     getHeartbeatStatsSince: (sinceUnix) => heartbeatStatsSinceStmt.all(sinceUnix),
     getLastActiveByMemberClient: () => lastActiveByMemberClientStmt.all(),
   };

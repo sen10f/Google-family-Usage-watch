@@ -1,43 +1,90 @@
-function progressBar(fraction, width = 12) {
-  const clamped = Math.max(0, Math.min(1, Number(fraction) || 0));
-  const filled = Math.round(clamped * width);
-  return "█".repeat(filled) + "░".repeat(width - filled);
+const ESC = "\u001b";
+const RESET = `${ESC}[0m`;
+const ANSI_GRAY = `${ESC}[0;30m`;
+const ANSI_WHITE = `${ESC}[0;37m`;
+const ANSI_BOLD_WHITE = `${ESC}[1;37m`;
+
+// Distinct Discord-supported 3-bit ANSI foreground palette automatically assigned per user
+const USER_PALETTE = [
+  `${ESC}[1;36m`, // Cyan
+  `${ESC}[1;33m`, // Yellow
+  `${ESC}[1;35m`, // Magenta
+  `${ESC}[1;32m`, // Green
+  `${ESC}[1;34m`, // Blue
+  `${ESC}[1;31m`, // Red
+];
+
+const BUCKET_LABELS = {
+  "gemini-5h": "Gemini 5h",
+  "gemini-weekly": "Gemini Weekly",
+  "3p-5h": "Claude/GPT 5h",
+  "3p-weekly": "Claude/GPT Weekly",
+};
+
+const BAR_WIDTH = 20;
+
+export function allocateBarCells(segments, totalCells) {
+  const valid = segments.filter((s) => s.weight > 0);
+  if (valid.length === 0 || totalCells <= 0) return [];
+
+  const totalWeight = valid.reduce((sum, s) => sum + s.weight, 0);
+  if (totalWeight <= 0) return [];
+
+  const items = valid.map((s, idx) => {
+    const exact = (s.weight / totalWeight) * totalCells;
+    const cells = Math.floor(exact);
+    return { ...s, idx, cells, remainder: exact - cells };
+  });
+
+  let leftover = totalCells - items.reduce((sum, x) => sum + x.cells, 0);
+  items.sort((a, b) => b.remainder - a.remainder || a.idx - b.idx);
+  for (let i = 0; i < leftover; i++) {
+    items[i % items.length].cells += 1;
+  }
+  items.sort((a, b) => a.idx - b.idx);
+  return items.filter((x) => x.cells > 0);
 }
 
-function discordRelTime(isoOrUnix) {
-  if (!isoOrUnix) return "-";
-  const sec =
-    typeof isoOrUnix === "number"
-      ? Math.round(isoOrUnix)
-      : Math.round(Date.parse(String(isoOrUnix)) / 1000);
-  if (!Number.isFinite(sec) || sec <= 0) return "-";
-  return `<t:${sec}:R>`;
+function renderSegments(allocated) {
+  return allocated.map((seg) => `${seg.ansi}${seg.char.repeat(seg.cells)}${RESET}`).join("");
 }
 
-function fmtPct(v) {
-  const n = Number(v) || 0;
-  return `${n.toFixed(1)}%`;
+function formatCountdown(resetIso, nowUnix) {
+  if (!resetIso) return "";
+  const resetSec = Math.round(Date.parse(String(resetIso)) / 1000);
+  if (!Number.isFinite(resetSec)) return "";
+  const diff = Math.max(0, resetSec - nowUnix);
+  const days = Math.floor(diff / 86400);
+  const hours = Math.floor((diff % 86400) / 3600);
+  const mins = Math.floor((diff % 3600) / 60);
+  if (days > 0) return `あと${days}d${String(hours).padStart(2, "0")}h`;
+  return `あと${hours}h${String(mins).padStart(2, "0")}m`;
+}
+
+function windowStartForSnapshot(snap, nowUnix) {
+  const isWeekly =
+    snap.window === "weekly" || String(snap.bucket_id || "").endsWith("-weekly");
+  const spanSec = isWeekly ? 7 * 86400 : 5 * 3600;
+  if (snap.reset_time) {
+    const resetSec = Math.round(Date.parse(String(snap.reset_time)) / 1000);
+    if (Number.isFinite(resetSec) && resetSec > 0) {
+      return Math.min(nowUnix, resetSec - spanSec);
+    }
+  }
+  return nowUnix - spanSec;
 }
 
 export function buildDashboardEmbed(store, config, nowUnix = Math.round(Date.now() / 1000)) {
   const snapshots = store.getAllLatestSnapshots();
-  const since5h = nowUnix - 5 * 3600;
-  const since7d = nowUnix - 7 * 86400;
 
-  const cons5h = store.getConsumptionSince(since5h);
-  const cons7d = store.getConsumptionSince(since7d);
-  const hb5h = store.getHeartbeatStatsSince(since5h);
-  const hb7d = store.getHeartbeatStatsSince(since7d);
-  const lastActive = store.getLastActiveByMemberClient();
-
+  // Ordered member directory & deterministic ANSI color assignment
   const memberNames = new Map();
   for (const info of Object.values(config.members || {})) {
-    if (info && info.member_id) {
+    if (info && info.member_id && !memberNames.has(info.member_id)) {
       memberNames.set(info.member_id, info.display_name || info.member_id);
     }
   }
 
-  // 1. Shared pool remaining bars
   const bucketOrder = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
   const snapMap = new Map(snapshots.map((s) => [s.bucket_id, s]));
   const orderedSnaps = [
@@ -45,99 +92,111 @@ export function buildDashboardEmbed(store, config, nowUnix = Math.round(Date.now
     ...snapshots.filter((s) => !bucketOrder.includes(s.bucket_id)),
   ];
 
-  const poolLines =
-    orderedSnaps.length === 0
-      ? ["まだクォータ残量スナップショットがありません。"]
-      : orderedSnaps.map((s) => {
-          const pct = (Number(s.remaining_fraction) * 100).toFixed(1);
-          const bar = progressBar(s.remaining_fraction, 10);
-          const reset = s.reset_time ? `リセット ${discordRelTime(s.reset_time)}` : "";
-          return `\`${s.bucket_id.padEnd(13)}\` \`${bar}\` **${pct}%** ${reset}`.trim();
-        });
-
-  // 2. Per-member consumption (5h & 7d)
-  const allMemberIds = new Set([...memberNames.keys()]);
-  for (const r of [...cons5h, ...cons7d, ...hb5h, ...hb7d]) {
-    if (r.member_id) allMemberIds.add(r.member_id);
-  }
-
-  const sumCons = (rows, memberId, bucketId, clientFilter = null) =>
-    rows
-      .filter(
-        (r) =>
-          r.member_id === memberId &&
-          r.bucket_id === bucketId &&
-          (clientFilter ? r.client === clientFilter : true),
-      )
-      .reduce((acc, r) => acc + (Number(r.total_delta_pct) || 0), 0);
-
-  const sumHb = (rows, memberId, clientFilter = null) =>
-    rows
-      .filter(
-        (r) => r.member_id === memberId && (clientFilter ? r.client === clientFilter : true),
-      )
-      .reduce((acc, r) => acc + (Number(r.invocations) || 0), 0);
-
-  const lastSeenOf = (memberId, clientFilter = null) => {
-    let maxTs = 0;
-    for (const r of lastActive) {
-      if (r.member_id !== memberId) continue;
-      if (clientFilter && r.client !== clientFilter) continue;
-      if (r.last_event_unix > maxTs) maxTs = r.last_event_unix;
+  // Collect any additional member_ids present in consumption logs
+  const bucketRowsMap = new Map();
+  for (const s of orderedSnaps) {
+    const since = windowStartForSnapshot(s, nowUnix);
+    const rows = store.getConsumptionForBucketSince(s.bucket_id, since);
+    bucketRowsMap.set(s.bucket_id, rows);
+    for (const r of rows) {
+      if (r.member_id && r.member_id !== "unattributed" && !memberNames.has(r.member_id)) {
+        memberNames.set(r.member_id, r.member_id);
+      }
     }
-    return maxTs;
-  };
-
-  const memberLines = [];
-  for (const memberId of allMemberIds) {
-    if (memberId === "unattributed") continue;
-    const label = memberNames.get(memberId) || memberId;
-    const gem5h = sumCons(cons5h, memberId, "gemini-5h");
-    const tp5h = sumCons(cons5h, memberId, "3p-5h");
-    const gem7d = sumCons(cons7d, memberId, "gemini-weekly");
-    const tp7d = sumCons(cons7d, memberId, "3p-weekly");
-    const agyCalls5h = sumHb(hb5h, memberId, "antigravity");
-    const ocCalls5h = sumHb(hb5h, memberId, "opencode");
-    const lastTs = lastSeenOf(memberId);
-
-    memberLines.push(
-      `**${label}** — 5h消費: Gemini **-${fmtPct(gem5h)}** / 3P **-${fmtPct(tp5h)}** ` +
-        `(週計: G -${fmtPct(gem7d)} / 3P -${fmtPct(tp7d)})\n` +
-        `　推論(5h): AGY \`${agyCalls5h}\`回・OpenCode \`${ocCalls5h}\`回 ｜ 最終: ${discordRelTime(lastTs)}`,
-    );
   }
 
-  const unattrGem5h = sumCons(cons5h, "unattributed", "gemini-5h");
-  const unattr3p5h = sumCons(cons5h, "unattributed", "3p-5h");
-  if (unattrGem5h > 0.05 || unattr3p5h > 0.05) {
-    memberLines.push(
-      `*未帰属 (プラグイン未導入端末等)* — 5h: Gemini -${fmtPct(unattrGem5h)} / 3P -${fmtPct(unattr3p5h)}`,
-    );
+  const memberIds = [...memberNames.keys()];
+  const memberColor = new Map(
+    memberIds.map((id, i) => [id, USER_PALETTE[i % USER_PALETTE.length]]),
+  );
+
+  const lines = [];
+
+  if (memberIds.length > 0) {
+    const legend = memberIds
+      .map((id) => `${memberColor.get(id)}■ ${memberNames.get(id)}${RESET}`)
+      .join("   ");
+    lines.push(legend, "");
   }
 
-  // 3. OpenCode auxiliary / separate-pool breakdown
-  const ocModeLabel =
-    config.opencode_pool_mode === "separate"
-      ? "別枠集計モード（共通プール帰属対象外）"
-      : "共通プール突合＋稼働補助表示";
-  const ocLines = [`モード: \`${ocModeLabel}\``];
-  for (const memberId of allMemberIds) {
-    if (memberId === "unattributed") continue;
-    const oc5h = sumHb(hb5h, memberId, "opencode");
-    const oc7d = sumHb(hb7d, memberId, "opencode");
-    const ocLast = lastSeenOf(memberId, "opencode");
-    if (oc5h === 0 && oc7d === 0 && !ocLast) continue;
-    const label = memberNames.get(memberId) || memberId;
-    const ocDelta5h =
-      sumCons(cons5h, memberId, "gemini-5h", "opencode") +
-      sumCons(cons5h, memberId, "3p-5h", "opencode");
-    ocLines.push(
-      `・**${label}**: 5h \`${oc5h}\`回 / 7d \`${oc7d}\`回 (共通枠帰属: -${fmtPct(ocDelta5h)}) ｜ 最終: ${discordRelTime(ocLast)}`,
-    );
+  if (orderedSnaps.length === 0) {
+    lines.push("まだクォータ残量スナップショットがありません。");
+  } else {
+    for (let idx = 0; idx < orderedSnaps.length; idx++) {
+      const s = orderedSnaps[idx];
+      const remFrac = Math.max(0, Math.min(1, Number(s.remaining_fraction) || 0));
+      const remPct = (remFrac * 100).toFixed(1);
+      const usedPct = Math.max(0, (1 - remFrac) * 100);
+      const label = BUCKET_LABELS[s.bucket_id] || s.bucket_id;
+      const resetTxt = formatCountdown(s.reset_time, nowUnix);
+      const headerRight = resetTxt ? `残 ${remPct}% (${resetTxt})` : `残 ${remPct}%`;
+
+      lines.push(`${ANSI_BOLD_WHITE}[${label}]${RESET} ${headerRight}`);
+
+      const rows = bucketRowsMap.get(s.bucket_id) || [];
+      const deltaByMember = new Map();
+      let userSumDelta = 0;
+      for (const r of rows) {
+        const d = Math.max(0, Number(r.total_delta_pct) || 0);
+        if (d <= 0 || r.member_id === "unattributed") continue;
+        deltaByMember.set(r.member_id, (deltaByMember.get(r.member_id) || 0) + d);
+        userSumDelta += d;
+      }
+
+      // 1. Pool gauge (used colored by user + untracked dim white + gray remaining)
+      const remCells = Math.round(remFrac * BAR_WIDTH);
+      const usedCells = BAR_WIDTH - remCells;
+      const poolSegments = [];
+      for (const id of memberIds) {
+        const d = deltaByMember.get(id) || 0;
+        if (d > 0) {
+          poolSegments.push({ ansi: memberColor.get(id), char: "█", weight: d });
+        }
+      }
+      if (usedPct > userSumDelta + 0.2) {
+        poolSegments.push({
+          ansi: ANSI_WHITE,
+          char: "▓",
+          weight: usedPct - userSumDelta,
+        });
+      }
+      const allocatedUsed = allocateBarCells(poolSegments, usedCells);
+      const usedBar =
+        allocatedUsed.length > 0
+          ? renderSegments(allocatedUsed)
+          : usedCells > 0
+            ? `${ANSI_WHITE}${"▓".repeat(usedCells)}${RESET}`
+            : "";
+      const remBar = remCells > 0 ? `${ANSI_GRAY}${"░".repeat(remCells)}${RESET}` : "";
+      lines.push(`残量 ${usedBar}${remBar}`);
+
+      // 2. User proportion gauge (100% of tracked user consumption colored by user share)
+      if (userSumDelta > 0.001) {
+        const shareSegments = memberIds
+          .filter((id) => (deltaByMember.get(id) || 0) > 0)
+          .map((id) => ({
+            id,
+            ansi: memberColor.get(id),
+            char: "█",
+            weight: deltaByMember.get(id),
+          }));
+        const shareBar = renderSegments(allocateBarCells(shareSegments, BAR_WIDTH));
+        const pctTexts = shareSegments
+          .map((seg) => {
+            const share = Math.round((seg.weight / userSumDelta) * 100);
+            return `${seg.ansi}${memberNames.get(seg.id)} ${share}%${RESET}`;
+          })
+          .join(" / ");
+        lines.push(`割合 ${shareBar} ${pctTexts}`);
+      } else {
+        lines.push(`割合 ${ANSI_GRAY}${"─".repeat(BAR_WIDTH)} 記録なし${RESET}`);
+      }
+
+      if (idx < orderedSnaps.length - 1) lines.push("");
+    }
   }
-  if (ocLines.length === 1) {
-    ocLines.push("OpenCode からの推論イベントはまだありません。");
-  }
+
+  const description = "```ansi\n" + lines.join("\n") + "\n```";
 
   const minRemaining = orderedSnaps.reduce(
     (min, s) => Math.min(min, Number(s.remaining_fraction) ?? 1),
@@ -148,28 +207,9 @@ export function buildDashboardEmbed(store, config, nowUnix = Math.round(Date.now
   return {
     embeds: [
       {
-        title: "Antigravity / OpenCode ファミリー利用状況",
+        title: "ファミリー クォータ使用状況",
+        description: description.slice(0, 4096),
         color,
-        fields: [
-          {
-            name: "共通プール残量",
-            value: poolLines.join("\n").slice(0, 1024),
-            inline: false,
-          },
-          {
-            name: "メンバー別消費・稼働内訳",
-            value: (memberLines.join("\n") || "記録なし").slice(0, 1024),
-            inline: false,
-          },
-          {
-            name: "OpenCode 稼働状況",
-            value: ocLines.join("\n").slice(0, 1024),
-            inline: false,
-          },
-        ],
-        footer: {
-          text: "Plugin Event-Driven + Cloudflare Tunnel",
-        },
         timestamp: new Date(nowUnix * 1000).toISOString(),
       },
     ],
@@ -211,7 +251,6 @@ export async function syncDiscordDashboard(store, config, options = {}) {
     if (res.ok) {
       return { ok: true, method: "PATCH", messageId: existingMessageId };
     }
-    // If message was deleted on Discord (404), recreate via POST below.
     if (res.status !== 404) {
       const errText = await res.text().catch(() => "");
       throw new Error(`Discord PATCH failed (${res.status}): ${errText.slice(0, 200)}`);
