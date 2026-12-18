@@ -8,6 +8,7 @@ import path from "node:path";
 
 import {
   appendEventAndEnsureFlushWorker,
+  consumeUnseenWarnings,
   getTrackerDir,
   pingEndpoint,
   saveSharedConfig,
@@ -148,13 +149,31 @@ export default {
                   `設定方法: /quota-setup https://<tunnel-domain> <token>`;
               }
               if (ctx.session && typeof ctx.session.synthetic === "function") {
-                await ctx.session.synthetic({ sessionID, text: message });
+                await ctx.session.synthetic({ sessionID, text: message, resume: false });
               }
             },
           });
         });
       } catch {}
     }
+
+    const pendingTimers = new Set();
+    const notifySessionWarnings = async (sessionID) => {
+      if (!sessionID || !ctx || !ctx.session || typeof ctx.session.synthetic !== "function") {
+        return;
+      }
+      try {
+        const unseen = consumeUnseenWarnings("opencode");
+        for (const w of unseen) {
+          await ctx.session.synthetic({
+            sessionID,
+            text: `[Family Quota Notice - informational only, no reply needed] ${w.message}`,
+            description: `⚠️ ${w.message}`,
+            resume: false,
+          });
+        }
+      } catch {}
+    };
 
     // 3. Subscribe to inference completion events
     const controller = new AbortController();
@@ -193,13 +212,27 @@ export default {
                 } catch {}
               }
               recordModelInvocation(model);
+              if (d.sessionID) {
+                void notifySessionWarnings(d.sessionID);
+                const followUpMs = Number(process.env.AGY_TRACKER_DEBOUNCE_MS ?? 5000) + 1200;
+                const timer = setTimeout(() => {
+                  pendingTimers.delete(timer);
+                  void notifySessionWarnings(d.sessionID);
+                }, followUpMs);
+                timer.unref?.();
+                pendingTimers.add(timer);
+              }
             }
           } catch {}
         }
       })().catch(() => {});
     }
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      for (const t of pendingTimers) clearTimeout(t);
+      pendingTimers.clear();
+    };
   },
 
   // OpenCode V1 backward-compatible entrypoint

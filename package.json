@@ -10,7 +10,8 @@
   "type": "module",
   "main": "./scripts/opencode-plugin.mjs",
   "exports": {
-    ".": "./scripts/opencode-plugin.mjs"
+    ".": "./scripts/opencode-plugin.mjs",
+    "./tui": "./scripts/opencode-tui.mjs"
   },
   "files": [
     "plugin.json",

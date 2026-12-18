@@ -516,3 +516,121 @@ test("4. OpenCode standard options + /quota-setup command + bucket attribution &
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("5. Client-side warning when member consumes >= 25% of weekly quota (deduplicated per tier)", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-warn-test-"));
+  const store = openDatabase(":memory:");
+  let currentBuckets = [
+    {
+      id: "gemini-weekly",
+      window: "weekly",
+      remaining_fraction: 1.0,
+      reset_time: "2026-12-25T00:00:00Z",
+    },
+  ];
+
+  const app = createTrackerServer(
+    {
+      db_path: ":memory:",
+      weekly_member_warn_pct: 25,
+      post_heartbeat_poll_delay_ms: 0,
+      members: {
+        "tok_warn": { member_id: "taro", display_name: "たろう" },
+      },
+    },
+    {
+      store,
+      disableBackgroundTimer: true,
+      quotaFetcher: async () => currentBuckets,
+    },
+  );
+  const baseUrl = await listenEphemeral(app.server);
+  const testEnv = {
+    ...process.env,
+    AGY_FAMILY_TRACKER_DIR: tmpDir,
+    AGY_TRACKER_DEBOUNCE_MS: "20",
+  };
+
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "config.json"),
+      JSON.stringify({ member_id: "taro", endpoint_url: baseUrl, auth_token: "tok_warn" }),
+      { mode: 0o600 },
+    );
+
+    // Baseline 100%
+    await app.runPollOnce();
+
+    // Taro consumes 20% (< 25%) -> no warning
+    const now = Math.round(Date.now() / 1000);
+    store.insertHeartbeat({
+      received_unix: now,
+      event_unix: now,
+      member_id: "taro",
+      client: "antigravity",
+      bucket_hint: "gemini",
+      invocation_count: 1,
+    });
+    currentBuckets = [
+      {
+        id: "gemini-weekly",
+        window: "weekly",
+        remaining_fraction: 0.8,
+        reset_time: "2026-12-25T00:00:00Z",
+      },
+    ];
+    await app.runPollOnce();
+
+    await execFileAsync(
+      process.execPath,
+      [RUNNER_SRC, "--enqueue", "--client", "antigravity", "--bucket", "gemini", "--ts", String(now)],
+      { env: testEnv },
+    );
+    const runBelow = spawnSync(process.execPath, [RUNNER_SRC, "--antigravity-hook"], {
+      env: testEnv,
+      input: JSON.stringify({ modelName: "Gemini 4 Carbon" }),
+      encoding: "utf8",
+    });
+    assert.equal(runBelow.stdout.trim(), "{}");
+
+    // Taro consumes another 7% -> total 27.0% (>= 25%) -> warning fires once!
+    currentBuckets = [
+      {
+        id: "gemini-weekly",
+        window: "weekly",
+        remaining_fraction: 0.73,
+        reset_time: "2026-12-25T00:00:00Z",
+      },
+    ];
+    await app.runPollOnce();
+
+    await execFileAsync(
+      process.execPath,
+      [RUNNER_SRC, "--enqueue", "--client", "antigravity", "--bucket", "gemini", "--ts", String(now)],
+      { env: testEnv },
+    );
+
+    const runWarn1 = spawnSync(process.execPath, [RUNNER_SRC, "--antigravity-hook"], {
+      env: testEnv,
+      input: JSON.stringify({ modelName: "Gemini 4 Carbon" }),
+      encoding: "utf8",
+    });
+    const parsedWarn1 = JSON.parse(runWarn1.stdout.trim());
+    assert.equal(parsedWarn1.injectSteps[0].systemMessage.systemMessage, "");
+    assert.ok(
+      parsedWarn1.injectSteps[0].systemMessage.metadata.user_markdown.includes("27.0%"),
+    );
+
+    // Next immediate hook at 27.0% must NOT spam again (deduped on 25% tier)
+    const runWarnDup = spawnSync(process.execPath, [RUNNER_SRC, "--antigravity-hook"], {
+      env: testEnv,
+      input: JSON.stringify({ modelName: "Gemini 4 Carbon" }),
+      encoding: "utf8",
+    });
+    assert.equal(runWarnDup.stdout.trim(), "{}");
+  } finally {
+    await app.shutdown();
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

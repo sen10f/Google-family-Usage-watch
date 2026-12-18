@@ -6,6 +6,7 @@
   "poll_interval_sec": 60,
   "post_heartbeat_poll_delay_ms": 4000,
   "attribution_grace_sec": 90,
+  "weekly_member_warn_pct": 25,
   "opencode_pool_mode": "shared",
   "require_cf_access_headers": false,
   "expected_cf_access_client_id": "",

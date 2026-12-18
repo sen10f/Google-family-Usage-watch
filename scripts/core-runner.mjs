@@ -230,6 +230,69 @@ function aggregatePendingLines(raw) {
   return [...map.values()];
 }
 
+export function saveActiveWarnings(warnings, trackerDir = getTrackerDir()) {
+  const warnPath = path.join(trackerDir, "warnings.json");
+  if (!Array.isArray(warnings) || warnings.length === 0) {
+    try {
+      fs.unlinkSync(warnPath);
+    } catch {}
+    return;
+  }
+  fs.mkdirSync(trackerDir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${warnPath}.${process.pid}.tmp`;
+  fs.writeFileSync(
+    tmpPath,
+    JSON.stringify({ updated_unix: Math.round(Date.now() / 1000), warnings }),
+    { mode: 0o600 },
+  );
+  fs.renameSync(tmpPath, warnPath);
+}
+
+export function consumeUnseenWarnings(surface, trackerDir = getTrackerDir()) {
+  const warnPath = path.join(trackerDir, "warnings.json");
+  const seenPath = path.join(trackerDir, "seen-warnings.json");
+
+  let active = [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(warnPath, "utf8"));
+    if (Array.isArray(parsed && parsed.warnings)) active = parsed.warnings;
+  } catch {}
+
+  let seenObj = {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(seenPath, "utf8"));
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) seenObj = raw;
+  } catch {}
+
+  if (active.length === 0) {
+    if (Array.isArray(seenObj[surface]) && seenObj[surface].length > 0) {
+      delete seenObj[surface];
+      try {
+        fs.writeFileSync(seenPath, JSON.stringify(seenObj), { mode: 0o600 });
+      } catch {}
+    }
+    return [];
+  }
+
+  const activeKeys = new Set(active.map((w) => w && w.key).filter(Boolean));
+  const prevSeen = Array.isArray(seenObj[surface])
+    ? seenObj[surface].filter((k) => activeKeys.has(k))
+    : [];
+  const seenSet = new Set(prevSeen);
+
+  const unseen = active.filter((w) => w && w.key && !seenSet.has(w.key));
+  if (unseen.length === 0) return [];
+
+  seenObj[surface] = [...prevSeen, ...unseen.map((w) => w.key)];
+  try {
+    const tmpPath = `${seenPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(seenObj), { mode: 0o600 });
+    fs.renameSync(tmpPath, seenPath);
+  } catch {}
+
+  return unseen;
+}
+
 async function sendHeartbeat(config, payload) {
   const base = String(config.endpoint_url || "").replace(/\/+$/, "");
   const res = await fetch(`${base}/v1/heartbeat`, {
@@ -238,7 +301,15 @@ async function sendHeartbeat(config, payload) {
     body: JSON.stringify(strictPayload(payload)),
     signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
   });
-  if (res.ok) return { ok: true };
+  if (res.ok) {
+    try {
+      const data = await res.json();
+      if (data && Array.isArray(data.warnings)) {
+        saveActiveWarnings(data.warnings);
+      }
+    } catch {}
+    return { ok: true };
+  }
   if (res.status === 400 || res.status === 422) return { ok: true, dropped: true };
   return { ok: false, status: res.status };
 }
@@ -413,7 +484,11 @@ export async function pingEndpoint(config = loadConfig()) {
     throw new Error(`HTTP ${res.status}: ${text.slice(0, 200)}`);
   }
   try {
-    return JSON.parse(text);
+    const parsed = JSON.parse(text);
+    if (parsed && Array.isArray(parsed.warnings)) {
+      saveActiveWarnings(parsed.warnings);
+    }
+    return parsed;
   } catch {
     return { ok: true, raw: text };
   }
@@ -442,6 +517,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
 
   if (args.mode === "antigravity-hook") {
+    let hookResponse = {};
     try {
       const bucket = await readStdinModelOnly();
       appendEventAndEnsureFlushWorker({
@@ -449,8 +525,24 @@ async function main() {
         bucket,
         ts: Math.round(Date.now() / 1000),
       });
+      const unseen = consumeUnseenWarnings("antigravity");
+      if (unseen.length > 0) {
+        const md = unseen
+          .map((w) => `⚠️ **${w.message}**`)
+          .join("\n\n");
+        hookResponse = {
+          injectSteps: [
+            {
+              systemMessage: {
+                systemMessage: "",
+                metadata: { user_markdown: md },
+              },
+            },
+          ],
+        };
+      }
     } catch {}
-    process.stdout.write("{}\n");
+    process.stdout.write(`${JSON.stringify(hookResponse)}\n`);
     return;
   }
 

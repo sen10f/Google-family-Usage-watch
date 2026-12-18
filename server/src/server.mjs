@@ -14,6 +14,76 @@ const ALLOWED_CLIENTS = new Set(["antigravity", "opencode"]);
 const ALLOWED_BUCKETS = new Set(["gemini", "3p", "unknown"]);
 const MAX_BODY_BYTES = 4096;
 
+const WEEKLY_LABELS = {
+  "gemini-weekly": "Gemini Weekly",
+  "3p-weekly": "Claude / GPT Weekly",
+};
+
+function weeklyWindowStart(snap, nowUnix) {
+  const spanSec = 7 * 86400;
+  if (snap.reset_time) {
+    const resetSec = Math.round(Date.parse(String(snap.reset_time)) / 1000);
+    if (Number.isFinite(resetSec) && resetSec > 0) {
+      return Math.min(nowUnix, resetSec - spanSec);
+    }
+  }
+  return nowUnix - spanSec;
+}
+
+export function evaluateMemberWeeklyWarnings(
+  store,
+  config,
+  memberId,
+  nowUnix = Math.round(Date.now() / 1000),
+) {
+  const warnPct = Number(config.weekly_member_warn_pct ?? 25);
+  if (!(warnPct > 0) || !memberId) return [];
+
+  const snapshots = store.getAllLatestSnapshots();
+  const warnings = [];
+
+  for (const s of snapshots) {
+    const isWeekly =
+      s.window === "weekly" || String(s.bucket_id || "").endsWith("-weekly");
+    if (!isWeekly) continue;
+
+    const remFrac = Math.max(0, Math.min(1, Number(s.remaining_fraction) || 0));
+    const remPct = remFrac * 100;
+    const totalUsedPct = Math.max(0, Math.min(100, 100 - remPct));
+
+    const since = weeklyWindowStart(s, nowUnix);
+    const rows = store.getConsumptionForBucketSince(s.bucket_id, since);
+
+    let rawUserSum = 0;
+    let rawMember = 0;
+    for (const r of rows) {
+      const d = Math.max(0, Number(r.total_delta_pct) || 0);
+      if (d <= 0 || r.member_id === "unattributed") continue;
+      rawUserSum += d;
+      if (r.member_id === memberId) rawMember += d;
+    }
+
+    const scale = rawUserSum > totalUsedPct && rawUserSum > 0 ? totalUsedPct / rawUserSum : 1;
+    const memberUsedPct = rawMember * scale;
+    if (memberUsedPct < warnPct) continue;
+
+    const tier = Math.floor(memberUsedPct / warnPct) * warnPct;
+    const label = WEEKLY_LABELS[s.bucket_id] || s.bucket_id;
+    warnings.push({
+      key: `${s.bucket_id}:${s.reset_time || "current"}:${tier}`,
+      bucket_id: s.bucket_id,
+      label,
+      member_used_pct: Number(memberUsedPct.toFixed(1)),
+      threshold_pct: warnPct,
+      remaining_pct: Number(remPct.toFixed(1)),
+      reset_time: s.reset_time || "",
+      message: `週間クォータ警告: ${label} の全体枠のうち ${memberUsedPct.toFixed(1)}% を消費しました (目安 ${warnPct}% 超過 / 全体残り ${remPct.toFixed(1)}%)`,
+    });
+  }
+
+  return warnings;
+}
+
 function sha256(str) {
   return crypto.createHash("sha256").update(String(str), "utf8").digest();
 }
@@ -266,11 +336,19 @@ export function createTrackerServer(config, deps = {}) {
       }
 
       if (isPing) {
+        const nowUnix = Math.round(Date.now() / 1000);
+        const warnings = evaluateMemberWeeklyWarnings(
+          store,
+          activeConfig,
+          member.member_id,
+          nowUnix,
+        );
         sendJson(res, 200, {
           ok: true,
           member_id: member.member_id,
           display_name: member.display_name,
-          server_unix: Math.round(Date.now() / 1000),
+          server_unix: nowUnix,
+          warnings,
         });
         return;
       }
@@ -312,8 +390,15 @@ export function createTrackerServer(config, deps = {}) {
         invocation_count: checked.value.invocation_count,
       });
 
+      const warnings = evaluateMemberWeeklyWarnings(
+        store,
+        activeConfig,
+        member.member_id,
+        nowUnix,
+      );
+
       schedulePostHeartbeatPoll();
-      sendJson(res, 202, { ok: true });
+      sendJson(res, 202, { ok: true, warnings });
     } catch (err) {
       console.error("[server error]", err);
       if (!res.headersSent) {
