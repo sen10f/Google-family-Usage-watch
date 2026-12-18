@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "family-quota-tracker",
   "displayName": "Family Quota Tracker",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Event-driven quota usage heartbeat tracker for shared family dashboards across Antigravity and OpenCode.",
   "logo": "assets/logo.svg",
   "author": {

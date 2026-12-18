@@ -1,6 +1,6 @@
 {
   "name": "family-quota-tracker",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Event-driven quota usage heartbeat tracker for shared family dashboards across Antigravity and OpenCode.",
   "repository": {
     "type": "git",
