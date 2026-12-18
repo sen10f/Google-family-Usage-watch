@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -49,6 +50,19 @@ export async function fetchQuotaFromAgyCli(agyBin = "agy", timeoutMs = 15_000) {
       ? ["agy", path.join(os.homedir(), ".local", "bin", "agy")]
       : [agyBin];
 
+  const env = { ...process.env };
+  // On headless Linux servers signed into `agy` over SSH, `agy` uses file-backed OAuth
+  // credentials when SSH_CONNECTION is present instead of desktop D-Bus SecretService.
+  if (
+    process.platform === "linux" &&
+    !env.SSH_CONNECTION &&
+    fs.existsSync(
+      path.join(os.homedir(), ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"),
+    )
+  ) {
+    env.SSH_CONNECTION = "1";
+  }
+
   let lastErr = null;
   for (const bin of candidates) {
     try {
@@ -56,6 +70,7 @@ export async function fetchQuotaFromAgyCli(agyBin = "agy", timeoutMs = 15_000) {
         timeout: timeoutMs,
         maxBuffer: 2 * 1024 * 1024,
         windowsHide: true,
+        env,
       });
       return parseAgyUsageJson(stdout);
     } catch (err) {

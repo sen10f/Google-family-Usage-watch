@@ -3,15 +3,15 @@
 // Configure URL/Token via `opencode.jsonc` plugin `options` OR `/quota-setup <url> <token>` command
 // OR automatically share `~/.config/agy-family-tracker/config.json` configured in Antigravity.
 
-import { spawn } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-import { getTrackerDir, pingEndpoint, saveSharedConfig } from "./core-runner.mjs";
-
-const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+import {
+  appendEventAndEnsureFlushWorker,
+  getTrackerDir,
+  pingEndpoint,
+  saveSharedConfig,
+} from "./core-runner.mjs";
 
 const DEFAULT_ALLOWED_PROVIDERS = new Set([
   "google-ai-plan",
@@ -79,37 +79,13 @@ export function classifyOpenCodeModel(providerID, modelID) {
   return "unknown";
 }
 
-function resolveRunnerPath() {
-  const bundled = path.join(THIS_DIR, "core-runner.mjs");
-  if (fs.existsSync(bundled)) return bundled;
-  const fallback = path.join(getTrackerDir(), "core-runner.mjs");
-  return fs.existsSync(fallback) ? fallback : null;
-}
-
 function triggerCoreRunner(bucket) {
-  const runnerPath = resolveRunnerPath();
-  if (!runnerPath) return;
   try {
-    const child = spawn(
-      process.execPath,
-      [
-        runnerPath,
-        "--enqueue-bg",
-        "--client",
-        "opencode",
-        "--bucket",
-        bucket,
-        "--ts",
-        String(Math.round(Date.now() / 1000)),
-      ],
-      {
-        detached: true,
-        stdio: "ignore",
-        windowsHide: true,
-        env: process.env,
-      },
-    );
-    child.unref();
+    appendEventAndEnsureFlushWorker({
+      client: "opencode",
+      bucket,
+      ts: Math.round(Date.now() / 1000),
+    });
   } catch {}
 }
 

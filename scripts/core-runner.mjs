@@ -243,6 +243,29 @@ async function sendHeartbeat(config, payload) {
   return { ok: false, status: res.status };
 }
 
+function resolveJsRuntime() {
+  const env = { ...process.env };
+  const exeName = path.basename(process.execPath).toLowerCase();
+  if (
+    exeName === "node" ||
+    exeName === "node.exe" ||
+    exeName === "bun" ||
+    exeName === "bun.exe"
+  ) {
+    return { command: process.execPath, env };
+  }
+  if (process.versions && process.versions.bun) {
+    // Compiled Bun executable (e.g. `opencode`): run script directly with embedded Bun runtime.
+    env.BUN_BE_BUN = "1";
+    return { command: process.execPath, env };
+  }
+  if (process.versions && process.versions.electron) {
+    env.ELECTRON_RUN_AS_NODE = "1";
+    return { command: process.execPath, env };
+  }
+  return { command: "node", env };
+}
+
 export function appendEventAndEnsureFlushWorker({ client, bucket, ts, syncFlush = false }) {
   const trackerDir = getTrackerDir();
   if (!fs.existsSync(path.join(trackerDir, "config.json"))) return false;
@@ -263,11 +286,12 @@ export function appendEventAndEnsureFlushWorker({ client, bucket, ts, syncFlush 
   if (isActiveLockPresent(lockPath)) return true;
 
   try {
-    const child = spawn(process.execPath, [SELF_PATH, "--flush"], {
+    const rt = resolveJsRuntime();
+    const child = spawn(rt.command, [SELF_PATH, "--flush"], {
       detached: true,
       stdio: "ignore",
       windowsHide: true,
-      env: process.env,
+      env: rt.env,
     });
     child.unref();
   } catch {}
