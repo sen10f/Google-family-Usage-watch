@@ -1,22 +1,79 @@
 import { Resvg } from "@resvg/resvg-js";
 
-const USER_COLORS = [
-  "#38bdf8", // Sky Cyan
-  "#fbbf24", // Amber
-  "#c084fc", // Purple
-  "#34d399", // Emerald
-  "#fb7185", // Rose
-  "#818cf8", // Indigo
-];
+// Reading this as: dense devtools quota inspector panel for technical family members,
+// with a quiet flat hairline-driven language, leaning toward the antfu UnoCSS token system.
+// Dials: VARIANCE=2, MOTION=1, DENSITY=8.
 
-const BUCKET_LABELS = {
-  "gemini-5h": "Gemini 5h",
-  "gemini-weekly": "Gemini Weekly",
-  "3p-5h": "Claude / GPT 5h",
-  "3p-weekly": "Claude / GPT Weekly",
+const THEMES = {
+  dark: {
+    bgBase: "#111111",
+    bgSecondary: "#1a1a1a",
+    bgHeader: "#141414",
+    borderBase: "#888888",
+    borderAlpha: "0.16",
+    borderStrongAlpha: "0.26",
+    outlineColor: "#ffffff",
+    outlineAlpha: "0.09",
+    colorBase: "#e5e5e5",
+    opFade: "0.55",
+    opMute: "0.26",
+    primary: "#7cbc71",
+    warn: "#d8a657",
+    danger: "#e06c75",
+    chipBgAlpha: "0.11",
+    chipBorderAlpha: "0.36",
+    segAlpha: "0.84",
+  },
+  light: {
+    bgBase: "#ffffff",
+    bgSecondary: "#f3f3f3",
+    bgHeader: "#fafafa",
+    borderBase: "#888888",
+    borderAlpha: "0.18",
+    borderStrongAlpha: "0.28",
+    outlineColor: "#000000",
+    outlineAlpha: "0.08",
+    colorBase: "#262626",
+    opFade: "0.65",
+    opMute: "0.32",
+    primary: "#49833e",
+    warn: "#b45309",
+    danger: "#be123c",
+    chipBgAlpha: "0.10",
+    chipBorderAlpha: "0.34",
+    segAlpha: "0.86",
+  },
 };
 
-const FONT_FAMILY = "'Noto Sans CJK JP', 'Noto Sans', sans-serif";
+// Deterministic moderate-saturation cluster palette (no neon, no AI-purple reflex)
+const USER_PALETTE = {
+  dark: [
+    "#7cbc71", // Sage green (antfu primary-300)
+    "#58a6d8", // Muted sky
+    "#d8a657", // Warm ochre
+    "#4db6ac", // Muted teal
+    "#d97c6c", // Terracotta
+    "#8b95c9", // Slate indigo
+  ],
+  light: [
+    "#396831",
+    "#1d6fa5",
+    "#9a6715",
+    "#1f7a70",
+    "#a84636",
+    "#4c5696",
+  ],
+};
+
+const BUCKET_META = {
+  "gemini-5h": { family: "Gemini", windowTag: "5h" },
+  "gemini-weekly": { family: "Gemini", windowTag: "7d" },
+  "3p-5h": { family: "Claude / GPT", windowTag: "5h" },
+  "3p-weekly": { family: "Claude / GPT", windowTag: "7d" },
+};
+
+const FONT_SANS = "'Noto Sans CJK JP', 'DejaVu Sans', sans-serif";
+const FONT_MONO = "'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono CJK JP', monospace";
 
 function escapeXml(str) {
   return String(str ?? "")
@@ -27,7 +84,7 @@ function escapeXml(str) {
     .replace(/'/g, "&apos;");
 }
 
-function formatCountdown(resetIso, nowUnix) {
+function formatCompactCountdown(resetIso, nowUnix) {
   if (!resetIso) return "";
   const resetSec = Math.round(Date.parse(String(resetIso)) / 1000);
   if (!Number.isFinite(resetSec)) return "";
@@ -35,9 +92,9 @@ function formatCountdown(resetIso, nowUnix) {
   const days = Math.floor(diff / 86400);
   const hours = Math.floor((diff % 86400) / 3600);
   const mins = Math.floor((diff % 3600) / 60);
-  if (days > 0) return `あと ${days}日${hours}時間`;
-  if (hours > 0) return `あと ${hours}時間${String(mins).padStart(2, "0")}分`;
-  return `あと ${mins}分`;
+  if (days > 0) return `${days}d ${String(hours).padStart(2, "0")}h`;
+  if (hours > 0) return `${hours}h ${String(mins).padStart(2, "0")}m`;
+  return `${mins}m`;
 }
 
 function windowStartForSnapshot(snap, nowUnix) {
@@ -53,22 +110,21 @@ function windowStartForSnapshot(snap, nowUnix) {
   return nowUnix - spanSec;
 }
 
-function healthColor(remFrac) {
-  if (remFrac < 0.15) return "#ef4444";
-  if (remFrac < 0.4) return "#f59e0b";
-  return "#22c55e";
-}
-
 function approxTextWidth(text, fontSize) {
   let w = 0;
   for (const ch of String(text)) {
-    // CJK / full-width characters ~ 1.0em, ASCII ~ 0.58em
-    w += ch.charCodeAt(0) > 0x7f ? fontSize * 1.02 : fontSize * 0.58;
+    const code = ch.charCodeAt(0);
+    if (code > 0x7f) w += fontSize * 1.0;
+    else if (ch === " " || ch === "/" || ch === "." || ch === ":") w += fontSize * 0.34;
+    else if (ch >= "A" && ch <= "Z") w += fontSize * 0.64;
+    else w += fontSize * 0.54;
   }
   return w;
 }
 
 export function collectDashboardData(store, config, nowUnix = Math.round(Date.now() / 1000)) {
+  const mode = config.dashboard_theme === "light" ? "light" : "dark";
+  const palette = USER_PALETTE[mode];
   const snapshots = store.getAllLatestSnapshots();
 
   const memberNames = new Map();
@@ -101,7 +157,7 @@ export function collectDashboardData(store, config, nowUnix = Math.round(Date.no
   const members = memberIds.map((id, i) => ({
     id,
     name: memberNames.get(id),
-    color: USER_COLORS[i % USER_COLORS.length],
+    color: palette[i % palette.length],
   }));
   const colorById = new Map(members.map((m) => [m.id, m.color]));
   const nameById = new Map(members.map((m) => [m.id, m.name]));
@@ -133,170 +189,219 @@ export function collectDashboardData(store, config, nowUnix = Math.round(Date.no
       }
     }
 
+    const meta = BUCKET_META[s.bucket_id] || {
+      family: s.bucket_id,
+      windowTag: s.window || "",
+    };
+
     return {
       id: s.bucket_id,
-      label: BUCKET_LABELS[s.bucket_id] || s.bucket_id,
+      family: meta.family,
+      windowTag: meta.windowTag,
       remaining_fraction: remFrac,
       remaining_pct: remFrac * 100,
-      countdown: formatCountdown(s.reset_time, nowUnix),
+      countdown: formatCompactCountdown(s.reset_time, nowUnix),
       shares,
     };
   });
 
-  return { members, buckets, nowUnix };
+  return { mode, members, buckets, nowUnix };
 }
 
 export function renderDashboardSvg(data) {
-  const width = 900;
-  const padX = 28;
-  const headerH = 68;
-  const rowH = 108;
-  const rowGap = 14;
-  const rowsCount = Math.max(1, data.buckets.length);
-  const height = headerH + rowsCount * rowH + (rowsCount - 1) * rowGap + 28;
+  const mode = data.mode === "light" ? "light" : "dark";
+  const t = THEMES[mode];
+  const palette = USER_PALETTE[mode];
 
-  const defs = [];
+  const width = 860;
+  const padX = 20;
+  const topBarH = 44;
+  const colHeadH = 26;
+  const rowH = 62;
+  const rowsCount = Math.max(1, data.buckets.length);
+  const height = topBarH + colHeadH + rowsCount * rowH + 6;
+
+  // Concentric radius scale: outer panel rx=8, inner chips/bars rx=4 / rx=3
+  const defs = [
+    `<clipPath id="panel-clip"><rect x="0" y="0" width="${width}" height="${height}" rx="8"/></clipPath>`,
+  ];
   const body = [];
 
-  // Card background
+  // Base surface + header strip
   body.push(
-    `<rect x="0" y="0" width="${width}" height="${height}" rx="18" fill="#1e1f22"/>`,
-    `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="17" fill="none" stroke="#2f3136" stroke-width="2"/>`,
+    `<g clip-path="url(#panel-clip)">`,
+    `<rect x="0" y="0" width="${width}" height="${height}" fill="${t.bgBase}"/>`,
+    `<rect x="0" y="0" width="${width}" height="${topBarH}" fill="${t.bgHeader}"/>`,
+    `<line x1="0" y1="${topBarH}" x2="${width}" y2="${topBarH}" stroke="${t.borderBase}" stroke-opacity="${t.borderAlpha}" stroke-width="1"/>`,
   );
 
-  // Header title
+  // Header left: quiet title + semantic micro chip
   body.push(
-    `<text x="${padX}" y="42" fill="#f2f3f5" font-family="${FONT_FAMILY}" font-size="20" font-weight="700">ファミリー クォータ使用状況</text>`,
+    `<text x="${padX}" y="27" fill="${t.colorBase}" font-family="${FONT_SANS}" font-size="14" font-weight="700">Family Quota</text>`,
+    `<rect x="${padX + 98}" y="14" width="52" height="18" rx="4" fill="${t.primary}" fill-opacity="${t.chipBgAlpha}" stroke="${t.primary}" stroke-opacity="${t.chipBorderAlpha}" stroke-width="1"/>`,
+    `<text x="${padX + 124}" y="26" text-anchor="middle" fill="${t.primary}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="0.5">SHARED</text>`,
   );
 
-  // Right-aligned user color legend in header
-  let legendX = width - padX;
-  for (let i = data.members.length - 1; i >= 0; i--) {
-    const m = data.members[i];
-    const labelW = approxTextWidth(m.name, 14);
-    const itemW = 18 + labelW + 18;
-    legendX -= itemW;
-    if (legendX < 310) break;
+  // Header right: tinted semantic member chips (no decorative dots)
+  let chipRightX = width - padX;
+  const normalizedMembers = (data.members || []).map((m, idx) => ({
+    ...m,
+    color: m.color || palette[idx % palette.length],
+  }));
+  for (let i = normalizedMembers.length - 1; i >= 0; i--) {
+    const m = normalizedMembers[i];
+    const textW = approxTextWidth(m.name, 11.5);
+    const chipW = Math.round(textW + 18);
+    chipRightX -= chipW;
+    if (chipRightX < 200) break;
     body.push(
-      `<rect x="${legendX}" y="22" width="${itemW - 8}" height="28" rx="14" fill="#2b2d31"/>`,
-      `<circle cx="${legendX + 14}" cy="36" r="6" fill="${m.color}"/>`,
-      `<text x="${legendX + 26}" y="41" fill="#e3e5e8" font-family="${FONT_FAMILY}" font-size="14" font-weight="700">${escapeXml(m.name)}</text>`,
+      `<rect x="${chipRightX}" y="12" width="${chipW}" height="20" rx="4" fill="${m.color}" fill-opacity="${t.chipBgAlpha}" stroke="${m.color}" stroke-opacity="${t.chipBorderAlpha}" stroke-width="1"/>`,
+      `<text x="${chipRightX + chipW / 2}" y="25.5" text-anchor="middle" fill="${m.color}" font-family="${FONT_SANS}" font-size="11.5" font-weight="700">${escapeXml(m.name)}</text>`,
     );
+    chipRightX -= 6;
   }
+
+  // Column layout coordinates
+  const colBucketX = padX;
+  const colRemX = 204;
+  const colRemW = 186;
+  const colShareX = 418;
+  const colShareW = width - padX - colShareX;
+
+  // Column header strip
+  const headY = topBarH + 17;
+  body.push(
+    `<text x="${colBucketX}" y="${headY}" fill="${t.colorBase}" fill-opacity="${t.opMute}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="0.6">BUCKET</text>`,
+    `<text x="${colRemX}" y="${headY}" fill="${t.colorBase}" fill-opacity="${t.opMute}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="0.6">REMAINING</text>`,
+    `<text x="${colShareX}" y="${headY}" fill="${t.colorBase}" fill-opacity="${t.opMute}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="0.6">USER SHARE</text>`,
+    `<line x1="0" y1="${topBarH + colHeadH}" x2="${width}" y2="${topBarH + colHeadH}" stroke="${t.borderBase}" stroke-opacity="${t.borderAlpha}" stroke-width="1"/>`,
+  );
 
   if (data.buckets.length === 0) {
     body.push(
-      `<text x="${padX}" y="${headerH + 54}" fill="#949ba4" font-family="${FONT_FAMILY}" font-size="16">クォータ残量を取得中...</text>`,
+      `<text x="${padX}" y="${topBarH + colHeadH + 36}" fill="${t.colorBase}" fill-opacity="${t.opFade}" font-family="${FONT_SANS}" font-size="13">クォータ情報を取得中...</text>`,
     );
   }
 
-  const leftColX = padX + 20;
-  const leftBarW = 240;
-  const dividerX = leftColX + leftBarW + 26;
-  const rightColX = dividerX + 26;
-  const rightBarW = width - padX - 20 - rightColX;
-
   data.buckets.forEach((b, idx) => {
-    const cardY = headerH + idx * (rowH + rowGap);
-    const cardW = width - padX * 2;
+    const rowY = topBarH + colHeadH + idx * rowH;
+    if (idx > 0) {
+      body.push(
+        `<line x1="${padX}" y1="${rowY}" x2="${width - padX}" y2="${rowY}" stroke="${t.borderBase}" stroke-opacity="${t.borderAlpha}" stroke-width="1"/>`,
+      );
+    }
 
-    body.push(
-      `<rect x="${padX}" y="${cardY}" width="${cardW}" height="${rowH}" rx="14" fill="#2b2d31"/>`,
-      `<line x1="${dividerX}" y1="${cardY + 16}" x2="${dividerX}" y2="${cardY + rowH - 16}" stroke="#383a40" stroke-width="1.5"/>`,
-    );
+    const familyLabel = b.family || b.label || b.id;
+    const winTag = b.windowTag || "";
 
-    // Left column: Bucket name, remaining %, countdown, battery bar
+    // Col 1: Bucket family + micro window badge
     body.push(
-      `<text x="${leftColX}" y="${cardY + 30}" fill="#f2f3f5" font-family="${FONT_FAMILY}" font-size="16" font-weight="700">${escapeXml(b.label)}</text>`,
+      `<text x="${colBucketX}" y="${rowY + 27}" fill="${t.colorBase}" font-family="${FONT_SANS}" font-size="13.5" font-weight="700">${escapeXml(familyLabel)}</text>`,
     );
-
-    const remColor = healthColor(b.remaining_fraction);
-    const remPctText = `残 ${b.remaining_pct.toFixed(1)}%`;
-    body.push(
-      `<text x="${leftColX}" y="${cardY + 56}" fill="${remColor}" font-family="${FONT_FAMILY}" font-size="15" font-weight="700">${remPctText}</text>`,
-    );
+    if (winTag) {
+      const famW = approxTextWidth(familyLabel, 13.5);
+      const tagW = Math.max(26, Math.round(approxTextWidth(winTag, 10.5) + 12));
+      const tagX = colBucketX + famW + 8;
+      body.push(
+        `<rect x="${tagX}" y="${rowY + 14}" width="${tagW}" height="17" rx="3" fill="${t.bgSecondary}" stroke="${t.borderBase}" stroke-opacity="${t.borderStrongAlpha}" stroke-width="1"/>`,
+        `<text x="${tagX + tagW / 2}" y="${rowY + 26}" text-anchor="middle" fill="${t.colorBase}" fill-opacity="${t.opFade}" font-family="${FONT_MONO}" font-size="10.5">${escapeXml(winTag)}</text>`,
+      );
+    }
     if (b.countdown) {
       body.push(
-        `<text x="${leftColX + leftBarW}" y="${cardY + 56}" text-anchor="end" fill="#949ba4" font-family="${FONT_FAMILY}" font-size="13">${escapeXml(b.countdown)}</text>`,
+        `<text x="${colBucketX}" y="${rowY + 46}" fill="${t.colorBase}" fill-opacity="${t.opFade}" font-family="${FONT_MONO}" font-size="11">reset ${escapeXml(b.countdown)}</text>`,
       );
     }
 
-    const leftBarY = cardY + 70;
-    const leftBarH = 16;
-    const clipLeftId = `clip-rem-${idx}`;
-    defs.push(
-      `<clipPath id="${clipLeftId}"><rect x="${leftColX}" y="${leftBarY}" width="${leftBarW}" height="${leftBarH}" rx="8"/></clipPath>`,
-    );
-    const fillW = Math.max(0, Math.round(b.remaining_fraction * leftBarW));
+    // Col 2: Remaining tabular mono percentage + sleek hairline meter
+    const statusColor =
+      b.remaining_fraction < 0.15
+        ? t.danger
+        : b.remaining_fraction < 0.4
+          ? t.warn
+          : t.primary;
+    const pctColor = b.remaining_fraction < 0.4 ? statusColor : t.colorBase;
+
     body.push(
-      `<rect x="${leftColX}" y="${leftBarY}" width="${leftBarW}" height="${leftBarH}" rx="8" fill="#1e1f22"/>`,
+      `<text x="${colRemX}" y="${rowY + 27}" fill="${pctColor}" font-family="${FONT_MONO}" font-size="13.5" font-weight="700">${b.remaining_pct.toFixed(1)}%</text>`,
     );
-    if (fillW > 0) {
+
+    const remBarY = rowY + 38;
+    const remBarH = 7;
+    const clipRemId = `clip-rem-${idx}`;
+    defs.push(
+      `<clipPath id="${clipRemId}"><rect x="${colRemX}" y="${remBarY}" width="${colRemW}" height="${remBarH}" rx="2.5"/></clipPath>`,
+    );
+    const remFillW = Math.max(0, Math.round(b.remaining_fraction * colRemW));
+    body.push(
+      `<rect x="${colRemX}" y="${remBarY}" width="${colRemW}" height="${remBarH}" rx="2.5" fill="${t.bgSecondary}" stroke="${t.borderBase}" stroke-opacity="${t.borderAlpha}" stroke-width="1"/>`,
+    );
+    if (remFillW > 0) {
       body.push(
-        `<rect x="${leftColX}" y="${leftBarY}" width="${fillW}" height="${leftBarH}" fill="${remColor}" clip-path="url(#${clipLeftId})"/>`,
+        `<rect x="${colRemX}" y="${remBarY}" width="${remFillW}" height="${remBarH}" fill="${statusColor}" fill-opacity="${t.segAlpha}" clip-path="url(#${clipRemId})"/>`,
       );
     }
 
-    // Right column: User usage proportion (100% stacked multi-color bar + clean labels)
-    body.push(
-      `<text x="${rightColX}" y="${cardY + 28}" fill="#b5bac1" font-family="${FONT_FAMILY}" font-size="13" font-weight="700">ユーザー使用割合</text>`,
-    );
-
-    const shareBarY = cardY + 40;
-    const shareBarH = 26;
-    const clipRightId = `clip-share-${idx}`;
+    // Col 3: User Share 100% stacked proportion bar + compact mono breakdown
+    const shareBarY = rowY + 14;
+    const shareBarH = 14;
+    const clipShareId = `clip-share-${idx}`;
     defs.push(
-      `<clipPath id="${clipRightId}"><rect x="${rightColX}" y="${shareBarY}" width="${rightBarW}" height="${shareBarH}" rx="10"/></clipPath>`,
+      `<clipPath id="${clipShareId}"><rect x="${colShareX}" y="${shareBarY}" width="${colShareW}" height="${shareBarH}" rx="3"/></clipPath>`,
     );
-
     body.push(
-      `<rect x="${rightColX}" y="${shareBarY}" width="${rightBarW}" height="${shareBarH}" rx="10" fill="#1e1f22"/>`,
+      `<rect x="${colShareX}" y="${shareBarY}" width="${colShareW}" height="${shareBarH}" rx="3" fill="${t.bgSecondary}" stroke="${t.borderBase}" stroke-opacity="${t.borderAlpha}" stroke-width="1"/>`,
     );
 
-    if (b.shares.length === 0) {
+    if (!b.shares || b.shares.length === 0) {
       body.push(
-        `<text x="${rightColX + rightBarW / 2}" y="${shareBarY + 18}" text-anchor="middle" fill="#6d6f78" font-family="${FONT_FAMILY}" font-size="13">この期間の消費記録なし</text>`,
+        `<text x="${colShareX}" y="${rowY + 46}" fill="${t.colorBase}" fill-opacity="${t.opMute}" font-family="${FONT_MONO}" font-size="11">no recorded usage</text>`,
       );
     } else {
-      // Draw stacked segments across full rightBarW
-      let curX = rightColX;
+      let curX = colShareX;
       b.shares.forEach((s, sIdx) => {
+        const sColor = s.color || palette[sIdx % palette.length];
         const isLast = sIdx === b.shares.length - 1;
         const segW = isLast
-          ? rightColX + rightBarW - curX
-          : Math.max(4, Math.round(s.fraction * rightBarW));
+          ? colShareX + colShareW - curX
+          : Math.max(3, Math.round(s.fraction * colShareW));
         body.push(
-          `<rect x="${curX}" y="${shareBarY}" width="${segW}" height="${shareBarH}" fill="${s.color}" clip-path="url(#${clipRightId})"/>`,
+          `<rect x="${curX}" y="${shareBarY}" width="${segW}" height="${shareBarH}" fill="${sColor}" fill-opacity="${t.segAlpha}" clip-path="url(#${clipShareId})"/>`,
         );
         if (sIdx > 0) {
           body.push(
-            `<line x1="${curX}" y1="${shareBarY}" x2="${curX}" y2="${shareBarY + shareBarH}" stroke="#1e1f22" stroke-width="2" clip-path="url(#${clipRightId})"/>`,
-          );
-        }
-        const pctLabel = `${Math.round(s.pct)}%`;
-        if (segW >= 46) {
-          body.push(
-            `<text x="${curX + segW / 2}" y="${shareBarY + 18}" text-anchor="middle" fill="#0f172a" font-family="${FONT_FAMILY}" font-size="13" font-weight="700">${pctLabel}</text>`,
+            `<line x1="${curX}" y1="${shareBarY}" x2="${curX}" y2="${shareBarY + shareBarH}" stroke="${t.bgBase}" stroke-width="1.5" clip-path="url(#${clipShareId})"/>`,
           );
         }
         curX += segW;
       });
 
-      // Bottom share labels (`● いさわ 60%   ● たろう 40%`)
-      let labelCursorX = rightColX;
-      const labelY = cardY + 90;
-      for (const s of b.shares) {
-        const txt = `${s.name} ${s.pct >= 10 ? Math.round(s.pct) : s.pct.toFixed(1)}%`;
-        const w = 16 + approxTextWidth(txt, 13) + 18;
-        if (labelCursorX + w > rightColX + rightBarW + 10) break;
+      // Breakdown row: vertical hairline swatch + name (opFade) + mono % (tinted)
+      let cursorX = colShareX;
+      const metaY = rowY + 46;
+      b.shares.forEach((s, sIdx) => {
+        const sColor = s.color || palette[sIdx % palette.length];
+        const pctStr = `${s.pct.toFixed(1)}%`;
+        const nameW = approxTextWidth(s.name, 11.5);
+        const pctW = approxTextWidth(pctStr, 11.5);
+        const itemW = 8 + nameW + 5 + pctW + 16;
+        if (cursorX + itemW > colShareX + colShareW + 12) return;
+
         body.push(
-          `<circle cx="${labelCursorX + 6}" cy="${labelY - 5}" r="5" fill="${s.color}"/>`,
-          `<text x="${labelCursorX + 16}" y="${labelY}" fill="#dbdee1" font-family="${FONT_FAMILY}" font-size="13" font-weight="700">${escapeXml(txt)}</text>`,
+          `<rect x="${cursorX}" y="${metaY - 9}" width="3" height="10" rx="1" fill="${sColor}"/>`,
+          `<text x="${cursorX + 7}" y="${metaY}" fill="${t.colorBase}" fill-opacity="${t.opFade}" font-family="${FONT_SANS}" font-size="11.5">${escapeXml(s.name)}</text>`,
+          `<text x="${cursorX + 7 + nameW + 5}" y="${metaY}" fill="${sColor}" font-family="${FONT_MONO}" font-size="11.5" font-weight="700">${pctStr}</text>`,
         );
-        labelCursorX += w;
-      }
+        cursorX += itemW;
+      });
     }
   });
+
+  // Subtle img-outline (1px inside edge, pure white/10 in dark, pure black/10 in light)
+  body.push(
+    `</g>`,
+    `<rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="7.5" fill="none" stroke="${t.outlineColor}" stroke-opacity="${t.outlineAlpha}" stroke-width="1"/>`,
+  );
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
@@ -309,7 +414,7 @@ export function renderDashboardSvg(data) {
 export function renderDashboardPng(data) {
   const svg = renderDashboardSvg(data);
   const resvg = new Resvg(svg, {
-    fitTo: { mode: "width", value: 1350 }, // 1.5x crisp HiDPI for mobile & desktop
+    fitTo: { mode: "width", value: 1500 },
     font: {
       loadSystemFonts: true,
       defaultFontFamily: "Noto Sans CJK JP",
@@ -324,12 +429,13 @@ export function buildDashboardEmbed(store, config, nowUnix = Math.round(Date.now
     (min, b) => Math.min(min, Number(b.remaining_fraction) ?? 1),
     1,
   );
-  const color = minRemaining < 0.15 ? 0xef4444 : minRemaining < 0.4 ? 0xf59e0b : 0x22c55e;
+  // Moderate antfu-style status strip color
+  const color = minRemaining < 0.15 ? 0xe06c75 : minRemaining < 0.4 ? 0xd8a657 : 0x49833e;
 
   return {
     embeds: [
       {
-        description: `更新 <t:${nowUnix}:R>`,
+        description: `updated <t:${nowUnix}:R>`,
         color,
         image: {
           url: "attachment://dashboard.png",
