@@ -1,69 +1,19 @@
 import { Resvg } from "@resvg/resvg-js";
 
-// Reading this as: dense devtools quota inspector panel for technical family members,
-// with a quiet flat hairline-driven language, leaning toward the antfu UnoCSS token system.
-// Dials: VARIANCE=2, MOTION=1, DENSITY=8.
+// Single-bar 100%-total-pool dashboard.
+// Strict visual rules:
+// - Zero rounded corners (0px everywhere).
+// - 100% achromatic neutral backgrounds, borders, and typography.
+// - Vivid high-saturation colors ONLY inside the user consumption gauge segments.
 
-const THEMES = {
-  dark: {
-    bgBase: "#111111",
-    bgSecondary: "#1a1a1a",
-    bgHeader: "#141414",
-    borderBase: "#888888",
-    borderAlpha: "0.16",
-    borderStrongAlpha: "0.26",
-    outlineColor: "#ffffff",
-    outlineAlpha: "0.09",
-    colorBase: "#e5e5e5",
-    opFade: "0.55",
-    opMute: "0.26",
-    primary: "#7cbc71",
-    warn: "#d8a657",
-    danger: "#e06c75",
-    chipBgAlpha: "0.11",
-    chipBorderAlpha: "0.36",
-    segAlpha: "0.84",
-  },
-  light: {
-    bgBase: "#ffffff",
-    bgSecondary: "#f3f3f3",
-    bgHeader: "#fafafa",
-    borderBase: "#888888",
-    borderAlpha: "0.18",
-    borderStrongAlpha: "0.28",
-    outlineColor: "#000000",
-    outlineAlpha: "0.08",
-    colorBase: "#262626",
-    opFade: "0.65",
-    opMute: "0.32",
-    primary: "#49833e",
-    warn: "#b45309",
-    danger: "#be123c",
-    chipBgAlpha: "0.10",
-    chipBorderAlpha: "0.34",
-    segAlpha: "0.86",
-  },
-};
-
-// Deterministic moderate-saturation cluster palette (no neon, no AI-purple reflex)
-const USER_PALETTE = {
-  dark: [
-    "#7cbc71", // Sage green (antfu primary-300)
-    "#58a6d8", // Muted sky
-    "#d8a657", // Warm ochre
-    "#4db6ac", // Muted teal
-    "#d97c6c", // Terracotta
-    "#8b95c9", // Slate indigo
-  ],
-  light: [
-    "#396831",
-    "#1d6fa5",
-    "#9a6715",
-    "#1f7a70",
-    "#a84636",
-    "#4c5696",
-  ],
-};
+const USER_VIVID = [
+  "#00e5ff", // Vivid Cyan
+  "#ffbe0b", // Vivid Yellow
+  "#ff2e7e", // Vivid Magenta
+  "#00e676", // Vivid Green
+  "#ff6d00", // Vivid Orange
+  "#2979ff", // Vivid Blue
+];
 
 const BUCKET_META = {
   "gemini-5h": { family: "Gemini", windowTag: "5h" },
@@ -73,7 +23,7 @@ const BUCKET_META = {
 };
 
 const FONT_SANS = "'Noto Sans CJK JP', 'DejaVu Sans', sans-serif";
-const FONT_MONO = "'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono CJK JP', monospace";
+const FONT_MONO = "'Noto Sans Mono CJK JP', 'DejaVu Sans Mono', monospace";
 
 function escapeXml(str) {
   return String(str ?? "")
@@ -113,18 +63,17 @@ function windowStartForSnapshot(snap, nowUnix) {
 function approxTextWidth(text, fontSize) {
   let w = 0;
   for (const ch of String(text)) {
-    const code = ch.charCodeAt(0);
-    if (code > 0x7f) w += fontSize * 1.0;
-    else if (ch === " " || ch === "/" || ch === "." || ch === ":") w += fontSize * 0.34;
-    else if (ch >= "A" && ch <= "Z") w += fontSize * 0.64;
-    else w += fontSize * 0.54;
+    const c = ch.charCodeAt(0);
+    if (c > 0x7f) w += fontSize * 1.0;
+    else if (ch === " ") w += fontSize * 0.27;
+    else if ("/.:%".includes(ch)) w += fontSize * 0.36;
+    else if (ch >= "A" && ch <= "Z") w += fontSize * 0.6;
+    else w += fontSize * 0.52;
   }
   return w;
 }
 
 export function collectDashboardData(store, config, nowUnix = Math.round(Date.now() / 1000)) {
-  const mode = config.dashboard_theme === "light" ? "light" : "dark";
-  const palette = USER_PALETTE[mode];
   const snapshots = store.getAllLatestSnapshots();
 
   const memberNames = new Map();
@@ -157,36 +106,30 @@ export function collectDashboardData(store, config, nowUnix = Math.round(Date.no
   const members = memberIds.map((id, i) => ({
     id,
     name: memberNames.get(id),
-    color: palette[i % palette.length],
+    color: USER_VIVID[i % USER_VIVID.length],
   }));
-  const colorById = new Map(members.map((m) => [m.id, m.color]));
   const nameById = new Map(members.map((m) => [m.id, m.name]));
 
   const buckets = orderedSnaps.map((s) => {
     const remFrac = Math.max(0, Math.min(1, Number(s.remaining_fraction) || 0));
+    const remPct = remFrac * 100;
     const rows = bucketRowsMap.get(s.bucket_id) || [];
     const deltaMap = new Map();
-    let totalUserDelta = 0;
     for (const r of rows) {
       const d = Math.max(0, Number(r.total_delta_pct) || 0);
       if (d <= 0 || r.member_id === "unattributed") continue;
       deltaMap.set(r.member_id, (deltaMap.get(r.member_id) || 0) + d);
-      totalUserDelta += d;
     }
 
-    const shares = [];
-    if (totalUserDelta > 0.0001) {
-      for (const id of memberIds) {
-        const d = deltaMap.get(id) || 0;
-        if (d <= 0) continue;
-        shares.push({
-          id,
-          name: nameById.get(id),
-          color: colorById.get(id),
-          fraction: d / totalUserDelta,
-          pct: (d / totalUserDelta) * 100,
-        });
-      }
+    const users = [];
+    for (const id of memberIds) {
+      const poolPct = deltaMap.get(id) || 0;
+      if (poolPct <= 0) continue;
+      users.push({
+        id,
+        name: nameById.get(id),
+        pool_pct: poolPct,
+      });
     }
 
     const meta = BUCKET_META[s.bucket_id] || {
@@ -199,216 +142,219 @@ export function collectDashboardData(store, config, nowUnix = Math.round(Date.no
       family: meta.family,
       windowTag: meta.windowTag,
       remaining_fraction: remFrac,
-      remaining_pct: remFrac * 100,
+      remaining_pct: remPct,
       countdown: formatCompactCountdown(s.reset_time, nowUnix),
-      shares,
+      users,
     };
   });
 
-  return { mode, members, buckets, nowUnix };
+  return { members, buckets, nowUnix };
 }
 
 export function renderDashboardSvg(data) {
-  const mode = data.mode === "light" ? "light" : "dark";
-  const t = THEMES[mode];
-  const palette = USER_PALETTE[mode];
+  const bgBase = "#111111";
+  const bgHeader = "#161616";
+  const bgTrack = "#1d1d1d";
+  const bgUntracked = "#3b3b3b";
+  const border = "#2a2a2a";
+  const borderOuter = "#363636";
+  const textPrimary = "#ededed";
+  const textSecondary = "#9a9a9a";
+  const textMuted = "#5c5c5c";
+
+  const buckets = data.buckets || [];
+  const members = data.members || [];
 
   const width = 860;
   const padX = 20;
-  const topBarH = 44;
+  const topBarH = 42;
   const colHeadH = 26;
-  const rowH = 62;
-  const rowsCount = Math.max(1, data.buckets.length);
-  const height = topBarH + colHeadH + rowsCount * rowH + 6;
+  const rowH = 72;
+  const rowsCount = Math.max(1, buckets.length);
+  const height = topBarH + colHeadH + rowsCount * rowH;
 
-  // Concentric radius scale: outer panel rx=8, inner chips/bars rx=4 / rx=3
-  const defs = [
-    `<clipPath id="panel-clip"><rect x="0" y="0" width="${width}" height="${height}" rx="8"/></clipPath>`,
-  ];
-  const body = [];
-
-  // Base surface + header strip
-  body.push(
-    `<g clip-path="url(#panel-clip)">`,
-    `<rect x="0" y="0" width="${width}" height="${height}" fill="${t.bgBase}"/>`,
-    `<rect x="0" y="0" width="${width}" height="${topBarH}" fill="${t.bgHeader}"/>`,
-    `<line x1="0" y1="${topBarH}" x2="${width}" y2="${topBarH}" stroke="${t.borderBase}" stroke-opacity="${t.borderAlpha}" stroke-width="1"/>`,
-  );
-
-  // Header left: quiet title + semantic micro chip
-  body.push(
-    `<text x="${padX}" y="27" fill="${t.colorBase}" font-family="${FONT_SANS}" font-size="14" font-weight="700">Family Quota</text>`,
-    `<rect x="${padX + 98}" y="14" width="52" height="18" rx="4" fill="${t.primary}" fill-opacity="${t.chipBgAlpha}" stroke="${t.primary}" stroke-opacity="${t.chipBorderAlpha}" stroke-width="1"/>`,
-    `<text x="${padX + 124}" y="26" text-anchor="middle" fill="${t.primary}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="0.5">SHARED</text>`,
-  );
-
-  // Header right: tinted semantic member chips (no decorative dots)
-  let chipRightX = width - padX;
-  const normalizedMembers = (data.members || []).map((m, idx) => ({
-    ...m,
-    color: m.color || palette[idx % palette.length],
-  }));
-  for (let i = normalizedMembers.length - 1; i >= 0; i--) {
-    const m = normalizedMembers[i];
-    const textW = approxTextWidth(m.name, 11.5);
-    const chipW = Math.round(textW + 18);
-    chipRightX -= chipW;
-    if (chipRightX < 200) break;
-    body.push(
-      `<rect x="${chipRightX}" y="12" width="${chipW}" height="20" rx="4" fill="${m.color}" fill-opacity="${t.chipBgAlpha}" stroke="${m.color}" stroke-opacity="${t.chipBorderAlpha}" stroke-width="1"/>`,
-      `<text x="${chipRightX + chipW / 2}" y="25.5" text-anchor="middle" fill="${m.color}" font-family="${FONT_SANS}" font-size="11.5" font-weight="700">${escapeXml(m.name)}</text>`,
-    );
-    chipRightX -= 6;
-  }
-
-  // Column layout coordinates
   const colBucketX = padX;
-  const colRemX = 204;
-  const colRemW = 186;
-  const colShareX = 418;
-  const colShareW = width - padX - colShareX;
+  const barX = 216;
+  const barW = width - padX - barX;
 
-  // Column header strip
+  const out = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<rect x="0" y="0" width="${width}" height="${height}" fill="${bgBase}"/>`,
+    `<rect x="0" y="0" width="${width}" height="${topBarH}" fill="${bgHeader}"/>`,
+    `<line x1="0" y1="${topBarH}" x2="${width}" y2="${topBarH}" stroke="${border}" stroke-width="1"/>`,
+    `<text x="${padX}" y="26" fill="${textPrimary}" font-family="${FONT_SANS}" font-size="14" font-weight="700">Family Quota</text>`,
+    `<text x="${width - padX}" y="26" text-anchor="end" fill="${textSecondary}" font-family="${FONT_MONO}" font-size="11">100% = total pool</text>`,
+  ];
+
   const headY = topBarH + 17;
-  body.push(
-    `<text x="${colBucketX}" y="${headY}" fill="${t.colorBase}" fill-opacity="${t.opMute}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="0.6">BUCKET</text>`,
-    `<text x="${colRemX}" y="${headY}" fill="${t.colorBase}" fill-opacity="${t.opMute}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="0.6">REMAINING</text>`,
-    `<text x="${colShareX}" y="${headY}" fill="${t.colorBase}" fill-opacity="${t.opMute}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="0.6">USER SHARE</text>`,
-    `<line x1="0" y1="${topBarH + colHeadH}" x2="${width}" y2="${topBarH + colHeadH}" stroke="${t.borderBase}" stroke-opacity="${t.borderAlpha}" stroke-width="1"/>`,
+  out.push(
+    `<text x="${colBucketX}" y="${headY}" fill="${textMuted}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="0.8">BUCKET</text>`,
+    `<text x="${barX}" y="${headY}" fill="${textMuted}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="0.8">CONSUMED BY USER (% OF TOTAL QUOTA)</text>`,
+    `<text x="${barX + barW}" y="${headY}" text-anchor="end" fill="${textMuted}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="0.8">REMAINING</text>`,
+    `<line x1="0" y1="${topBarH + colHeadH}" x2="${width}" y2="${topBarH + colHeadH}" stroke="${border}" stroke-width="1"/>`,
   );
 
-  if (data.buckets.length === 0) {
-    body.push(
-      `<text x="${padX}" y="${topBarH + colHeadH + 36}" fill="${t.colorBase}" fill-opacity="${t.opFade}" font-family="${FONT_SANS}" font-size="13">クォータ情報を取得中...</text>`,
+  if (buckets.length === 0) {
+    out.push(
+      `<text x="${padX}" y="${topBarH + colHeadH + 40}" fill="${textSecondary}" font-family="${FONT_SANS}" font-size="13">クォータ情報を取得中...</text>`,
     );
   }
 
-  data.buckets.forEach((b, idx) => {
+  const colorMap = new Map(members.map((m, i) => [m.id, USER_VIVID[i % USER_VIVID.length]]));
+
+  buckets.forEach((b, idx) => {
     const rowY = topBarH + colHeadH + idx * rowH;
     if (idx > 0) {
-      body.push(
-        `<line x1="${padX}" y1="${rowY}" x2="${width - padX}" y2="${rowY}" stroke="${t.borderBase}" stroke-opacity="${t.borderAlpha}" stroke-width="1"/>`,
+      out.push(
+        `<line x1="0" y1="${rowY}" x2="${width}" y2="${rowY}" stroke="${border}" stroke-width="1"/>`,
       );
     }
 
     const familyLabel = b.family || b.label || b.id;
     const winTag = b.windowTag || "";
 
-    // Col 1: Bucket family + micro window badge
-    body.push(
-      `<text x="${colBucketX}" y="${rowY + 27}" fill="${t.colorBase}" font-family="${FONT_SANS}" font-size="13.5" font-weight="700">${escapeXml(familyLabel)}</text>`,
+    out.push(
+      `<text x="${colBucketX}" y="${rowY + 29}" fill="${textPrimary}" font-family="${FONT_SANS}" font-size="13.5" font-weight="700">${escapeXml(familyLabel)}</text>`,
     );
     if (winTag) {
       const famW = approxTextWidth(familyLabel, 13.5);
       const tagW = Math.max(26, Math.round(approxTextWidth(winTag, 10.5) + 12));
       const tagX = colBucketX + famW + 8;
-      body.push(
-        `<rect x="${tagX}" y="${rowY + 14}" width="${tagW}" height="17" rx="3" fill="${t.bgSecondary}" stroke="${t.borderBase}" stroke-opacity="${t.borderStrongAlpha}" stroke-width="1"/>`,
-        `<text x="${tagX + tagW / 2}" y="${rowY + 26}" text-anchor="middle" fill="${t.colorBase}" fill-opacity="${t.opFade}" font-family="${FONT_MONO}" font-size="10.5">${escapeXml(winTag)}</text>`,
+      out.push(
+        `<rect x="${tagX}" y="${rowY + 16}" width="${tagW}" height="17" fill="${bgTrack}" stroke="${borderOuter}" stroke-width="1"/>`,
+        `<text x="${tagX + tagW / 2}" y="${rowY + 28}" text-anchor="middle" fill="${textSecondary}" font-family="${FONT_MONO}" font-size="10.5">${escapeXml(winTag)}</text>`,
       );
     }
     if (b.countdown) {
-      body.push(
-        `<text x="${colBucketX}" y="${rowY + 46}" fill="${t.colorBase}" fill-opacity="${t.opFade}" font-family="${FONT_MONO}" font-size="11">reset ${escapeXml(b.countdown)}</text>`,
+      out.push(
+        `<text x="${colBucketX}" y="${rowY + 52}" fill="${textSecondary}" font-family="${FONT_MONO}" font-size="11">reset ${escapeXml(b.countdown)}</text>`,
       );
     }
 
-    // Col 2: Remaining tabular mono percentage + sleek hairline meter
-    const statusColor =
-      b.remaining_fraction < 0.15
-        ? t.danger
-        : b.remaining_fraction < 0.4
-          ? t.warn
-          : t.primary;
-    const pctColor = b.remaining_fraction < 0.4 ? statusColor : t.colorBase;
+    const remPct = Number.isFinite(b.remaining_pct)
+      ? b.remaining_pct
+      : (Number(b.remaining_fraction) || 0) * 100;
+    const totalUsedPct = Math.max(0, Math.min(100, 100 - remPct));
+    const userList = b.users || [];
+    const rawUserSum = userList.reduce((acc, u) => acc + (Number(u.pool_pct) || 0), 0);
+    const scale = rawUserSum > totalUsedPct && rawUserSum > 0 ? totalUsedPct / rawUserSum : 1;
 
-    body.push(
-      `<text x="${colRemX}" y="${rowY + 27}" fill="${pctColor}" font-family="${FONT_MONO}" font-size="13.5" font-weight="700">${b.remaining_pct.toFixed(1)}%</text>`,
-    );
+    const segments = userList
+      .map((u, uIdx) => ({
+        id: u.id,
+        name: u.name,
+        pct: (Number(u.pool_pct) || 0) * scale,
+        fill: colorMap.get(u.id) || USER_VIVID[uIdx % USER_VIVID.length],
+      }))
+      .filter((s) => s.pct > 0.01);
 
-    const remBarY = rowY + 38;
-    const remBarH = 7;
-    const clipRemId = `clip-rem-${idx}`;
-    defs.push(
-      `<clipPath id="${clipRemId}"><rect x="${colRemX}" y="${remBarY}" width="${colRemW}" height="${remBarH}" rx="2.5"/></clipPath>`,
+    const trackedSum = segments.reduce((acc, s) => acc + s.pct, 0);
+    const untrackedPct = Math.max(0, totalUsedPct - trackedSum);
+
+    const barY = rowY + 14;
+    const barH = 22;
+
+    out.push(
+      `<rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" fill="${bgTrack}" stroke="${borderOuter}" stroke-width="1"/>`,
     );
-    const remFillW = Math.max(0, Math.round(b.remaining_fraction * colRemW));
-    body.push(
-      `<rect x="${colRemX}" y="${remBarY}" width="${colRemW}" height="${remBarH}" rx="2.5" fill="${t.bgSecondary}" stroke="${t.borderBase}" stroke-opacity="${t.borderAlpha}" stroke-width="1"/>`,
-    );
-    if (remFillW > 0) {
-      body.push(
-        `<rect x="${colRemX}" y="${remBarY}" width="${remFillW}" height="${remBarH}" fill="${statusColor}" fill-opacity="${t.segAlpha}" clip-path="url(#${clipRemId})"/>`,
+    for (const tick of [0.25, 0.5, 0.75]) {
+      const tx = Math.round(barX + barW * tick);
+      out.push(
+        `<line x1="${tx}" y1="${barY}" x2="${tx}" y2="${barY + barH}" stroke="${border}" stroke-width="1"/>`,
       );
     }
 
-    // Col 3: User Share 100% stacked proportion bar + compact mono breakdown
-    const shareBarY = rowY + 14;
-    const shareBarH = 14;
-    const clipShareId = `clip-share-${idx}`;
-    defs.push(
-      `<clipPath id="${clipShareId}"><rect x="${colShareX}" y="${shareBarY}" width="${colShareW}" height="${shareBarH}" rx="3"/></clipPath>`,
-    );
-    body.push(
-      `<rect x="${colShareX}" y="${shareBarY}" width="${colShareW}" height="${shareBarH}" rx="3" fill="${t.bgSecondary}" stroke="${t.borderBase}" stroke-opacity="${t.borderAlpha}" stroke-width="1"/>`,
-    );
-
-    if (!b.shares || b.shares.length === 0) {
-      body.push(
-        `<text x="${colShareX}" y="${rowY + 46}" fill="${t.colorBase}" fill-opacity="${t.opMute}" font-family="${FONT_MONO}" font-size="11">no recorded usage</text>`,
+    let curX = barX;
+    segments.forEach((s, sIdx) => {
+      const segW = Math.max(2, Math.round((s.pct / 100) * barW));
+      const clampedW = Math.min(segW, barX + barW - curX);
+      if (clampedW <= 0) return;
+      out.push(
+        `<rect x="${curX}" y="${barY}" width="${clampedW}" height="${barH}" fill="${s.fill}"/>`,
       );
-    } else {
-      let curX = colShareX;
-      b.shares.forEach((s, sIdx) => {
-        const sColor = s.color || palette[sIdx % palette.length];
-        const isLast = sIdx === b.shares.length - 1;
-        const segW = isLast
-          ? colShareX + colShareW - curX
-          : Math.max(3, Math.round(s.fraction * colShareW));
-        body.push(
-          `<rect x="${curX}" y="${shareBarY}" width="${segW}" height="${shareBarH}" fill="${sColor}" fill-opacity="${t.segAlpha}" clip-path="url(#${clipShareId})"/>`,
+      if (sIdx > 0) {
+        out.push(
+          `<line x1="${curX}" y1="${barY}" x2="${curX}" y2="${barY + barH}" stroke="${bgBase}" stroke-width="1.5"/>`,
         );
-        if (sIdx > 0) {
-          body.push(
-            `<line x1="${curX}" y1="${shareBarY}" x2="${curX}" y2="${shareBarY + shareBarH}" stroke="${t.bgBase}" stroke-width="1.5" clip-path="url(#${clipShareId})"/>`,
+      }
+      const inlineTxt = `${s.name} ${s.pct.toFixed(1)}%`;
+      const inlineW = approxTextWidth(inlineTxt, 11);
+      if (clampedW >= inlineW + 12) {
+        const ink = s.fill === "#ff2e7e" || s.fill === "#2979ff" ? "#f5f5f5" : "#0d0d0d";
+        out.push(
+          `<text x="${curX + clampedW / 2}" y="${barY + 15}" text-anchor="middle" fill="${ink}" font-family="${FONT_SANS}" font-size="11" font-weight="700">${escapeXml(inlineTxt)}</text>`,
+        );
+      }
+      curX += clampedW;
+    });
+
+    if (untrackedPct >= 0.2 && curX < barX + barW) {
+      const uW = Math.min(
+        Math.max(2, Math.round((untrackedPct / 100) * barW)),
+        barX + barW - curX,
+      );
+      if (uW > 0) {
+        if (segments.length > 0) {
+          out.push(
+            `<line x1="${curX}" y1="${barY}" x2="${curX}" y2="${barY + barH}" stroke="${bgBase}" stroke-width="1.5"/>`,
           );
         }
-        curX += segW;
-      });
-
-      // Breakdown row: vertical hairline swatch + name (opFade) + mono % (tinted)
-      let cursorX = colShareX;
-      const metaY = rowY + 46;
-      b.shares.forEach((s, sIdx) => {
-        const sColor = s.color || palette[sIdx % palette.length];
-        const pctStr = `${s.pct.toFixed(1)}%`;
-        const nameW = approxTextWidth(s.name, 11.5);
-        const pctW = approxTextWidth(pctStr, 11.5);
-        const itemW = 8 + nameW + 5 + pctW + 16;
-        if (cursorX + itemW > colShareX + colShareW + 12) return;
-
-        body.push(
-          `<rect x="${cursorX}" y="${metaY - 9}" width="3" height="10" rx="1" fill="${sColor}"/>`,
-          `<text x="${cursorX + 7}" y="${metaY}" fill="${t.colorBase}" fill-opacity="${t.opFade}" font-family="${FONT_SANS}" font-size="11.5">${escapeXml(s.name)}</text>`,
-          `<text x="${cursorX + 7 + nameW + 5}" y="${metaY}" fill="${sColor}" font-family="${FONT_MONO}" font-size="11.5" font-weight="700">${pctStr}</text>`,
+        out.push(
+          `<rect x="${curX}" y="${barY}" width="${uW}" height="${barH}" fill="${bgUntracked}"/>`,
         );
-        cursorX += itemW;
-      });
+        curX += uW;
+      }
     }
+
+    const labelY = rowY + 54;
+    let lx = barX;
+    if (segments.length === 0 && untrackedPct < 0.2) {
+      out.push(
+        `<text x="${lx}" y="${labelY}" fill="${textMuted}" font-family="${FONT_MONO}" font-size="11">used 0.0%</text>`,
+      );
+    } else {
+      segments.forEach((s, sIdx) => {
+        if (sIdx > 0) {
+          out.push(
+            `<text x="${lx}" y="${labelY}" fill="${textMuted}" font-family="${FONT_MONO}" font-size="11">/</text>`,
+          );
+          lx += 13;
+        }
+        const pctStr = `${s.pct.toFixed(1)}%`;
+        const nw = approxTextWidth(s.name, 11.5);
+        const pw = approxTextWidth(pctStr, 11.5) + 4;
+        out.push(
+          `<text x="${lx}" y="${labelY}" fill="${textSecondary}" font-family="${FONT_SANS}" font-size="11.5">${escapeXml(s.name)}</text>`,
+          `<text x="${lx + nw + 5}" y="${labelY}" fill="${textPrimary}" font-family="${FONT_MONO}" font-size="11.5" font-weight="700">${pctStr}</text>`,
+        );
+        lx += nw + 5 + pw + 9;
+      });
+      if (untrackedPct >= 0.2) {
+        if (segments.length > 0) {
+          out.push(
+            `<text x="${lx}" y="${labelY}" fill="${textMuted}" font-family="${FONT_MONO}" font-size="11">/</text>`,
+          );
+          lx += 13;
+        }
+        const uStr = `${untrackedPct.toFixed(1)}%`;
+        const uw = approxTextWidth("未計測", 11.5);
+        out.push(
+          `<text x="${lx}" y="${labelY}" fill="${textMuted}" font-family="${FONT_SANS}" font-size="11.5">未計測</text>`,
+          `<text x="${lx + uw + 5}" y="${labelY}" fill="${textSecondary}" font-family="${FONT_MONO}" font-size="11.5">${uStr}</text>`,
+        );
+      }
+    }
+
+    out.push(
+      `<text x="${barX + barW}" y="${labelY}" text-anchor="end" fill="${textSecondary}" font-family="${FONT_SANS}" font-size="11.5">残 <tspan fill="${textPrimary}" font-family="${FONT_MONO}" font-size="12.5" font-weight="700">${remPct.toFixed(1)}%</tspan></text>`,
+    );
   });
 
-  // Subtle img-outline (1px inside edge, pure white/10 in dark, pure black/10 in light)
-  body.push(
-    `</g>`,
-    `<rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="7.5" fill="none" stroke="${t.outlineColor}" stroke-opacity="${t.outlineAlpha}" stroke-width="1"/>`,
-  );
-
-  return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
-    `<defs>${defs.join("")}</defs>`,
-    body.join(""),
+  out.push(
+    `<rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" fill="none" stroke="${borderOuter}" stroke-width="1"/>`,
     `</svg>`,
-  ].join("");
+  );
+  return out.join("");
 }
 
 export function renderDashboardPng(data) {
@@ -424,19 +370,12 @@ export function renderDashboardPng(data) {
 }
 
 export function buildDashboardEmbed(store, config, nowUnix = Math.round(Date.now() / 1000)) {
-  const data = collectDashboardData(store, config, nowUnix);
-  const minRemaining = data.buckets.reduce(
-    (min, b) => Math.min(min, Number(b.remaining_fraction) ?? 1),
-    1,
-  );
-  // Moderate antfu-style status strip color
-  const color = minRemaining < 0.15 ? 0xe06c75 : minRemaining < 0.4 ? 0xd8a657 : 0x49833e;
-
+  // Neutral achromatic Discord Embed accent strip (#2b2d31) so zero chromatic color appears outside gauges
   return {
     embeds: [
       {
         description: `updated <t:${nowUnix}:R>`,
-        color,
+        color: 0x2b2d31,
         image: {
           url: "attachment://dashboard.png",
         },
