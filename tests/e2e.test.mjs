@@ -368,7 +368,16 @@ test("4. OpenCode standard options + /quota-setup command + bucket attribution &
 
   const discordCalls = [];
   const mockFetch = async (url, init) => {
-    discordCalls.push({ url: String(url), method: init.method, body: JSON.parse(init.body) });
+    const form = init.body;
+    const payloadJson = JSON.parse(form.get("payload_json"));
+    const pngBlob = form.get("files[0]");
+    const pngBytes = Buffer.from(await pngBlob.arrayBuffer());
+    discordCalls.push({
+      url: String(url),
+      method: init.method,
+      payload: payloadJson,
+      pngBytes,
+    });
     return new Response(JSON.stringify({ id: "msg_999" }), { status: 200 });
   };
 
@@ -489,13 +498,14 @@ test("4. OpenCode standard options + /quota-setup command + bucket attribution &
     assert.equal(tp.member_id, "bob");
     assert.ok(Math.abs(tp.delta_pct - 5.0) < 1e-6);
 
-    const desc = discordCalls[1].body.embeds[0].description;
-    assert.ok(desc.startsWith("```ansi\n"));
-    assert.ok(desc.includes("\u001b[1;36m■ Alice\u001b[0m"));
-    assert.ok(desc.includes("\u001b[1;33m■ Bob\u001b[0m"));
-    assert.ok(desc.includes("Alice 100%"));
-    assert.ok(desc.includes("Bob 100%"));
-    assert.equal(desc.includes("OpenCode"), false);
+    const payload = discordCalls[1].payload;
+    assert.equal(payload.embeds[0].image.url, "attachment://dashboard.png");
+    assert.equal(payload.attachments[0].filename, "dashboard.png");
+    // Verify valid PNG magic header (89 50 4E 47 0D 0A 1A 0A)
+    assert.deepEqual(
+      [...discordCalls[1].pngBytes.subarray(0, 8)],
+      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    );
   } finally {
     if (prevDir === undefined) delete process.env.AGY_FAMILY_TRACKER_DIR;
     else process.env.AGY_FAMILY_TRACKER_DIR = prevDir;
