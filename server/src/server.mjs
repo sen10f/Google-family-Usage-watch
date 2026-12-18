@@ -138,12 +138,33 @@ export function createTrackerServer(config, deps = {}) {
   const quotaFetcher =
     deps.quotaFetcher || (() => fetchQuotaFromAgyCli(config.agy_bin || "agy"));
   const fetchImpl = deps.fetchImpl || fetch;
+  const configFilePath = deps.configFilePath ? path.resolve(deps.configFilePath) : null;
 
-  const registry = buildTokenRegistry(config.members);
-  const rateLimitPerMin = Number(config.rate_limit_per_min || 60);
+  let activeConfig = config;
+  let registry = buildTokenRegistry(activeConfig.members);
+  let lastConfigMtimeMs = -1;
+  if (configFilePath) {
+    try {
+      lastConfigMtimeMs = fs.statSync(configFilePath).mtimeMs;
+    } catch {}
+  }
+
+  function refreshConfigIfChanged() {
+    if (!configFilePath) return;
+    try {
+      const st = fs.statSync(configFilePath);
+      if (st.mtimeMs === lastConfigMtimeMs) return;
+      const reloaded = loadServerConfig(configFilePath);
+      activeConfig = reloaded;
+      registry = buildTokenRegistry(activeConfig.members);
+      lastConfigMtimeMs = st.mtimeMs;
+    } catch {}
+  }
+
   const rateBuckets = new Map();
 
   function checkRateLimit(key) {
+    const rateLimitPerMin = Number(activeConfig.rate_limit_per_min || 60);
     const nowMin = Math.floor(Date.now() / 60_000);
     // Prune old minute buckets occasionally
     if (rateBuckets.size > 512) {
@@ -169,13 +190,14 @@ export function createTrackerServer(config, deps = {}) {
     if (pollInFlight) return pollInFlight;
     pollInFlight = (async () => {
       try {
+        refreshConfigIfChanged();
         const buckets = await quotaFetcher();
         lastPollMs = Date.now();
         const result = processQuotaPoll(store, buckets, {
-          attributionGraceSec: Number(config.attribution_grace_sec ?? 90),
-          opencodePoolMode: config.opencode_pool_mode || "shared",
+          attributionGraceSec: Number(activeConfig.attribution_grace_sec ?? 90),
+          opencodePoolMode: activeConfig.opencode_pool_mode || "shared",
         });
-        await syncDiscordDashboard(store, config, { fetchImpl });
+        await syncDiscordDashboard(store, activeConfig, { fetchImpl });
         return result;
       } finally {
         pollInFlight = null;
@@ -185,7 +207,7 @@ export function createTrackerServer(config, deps = {}) {
   }
 
   function schedulePostHeartbeatPoll() {
-    const delayMs = Number(config.post_heartbeat_poll_delay_ms ?? 4000);
+    const delayMs = Number(activeConfig.post_heartbeat_poll_delay_ms ?? 4000);
     if (delayMs <= 0 || scheduledTimer) return;
     const minGapMs = 10_000;
     const waitMs = Math.max(delayMs, minGapMs - (Date.now() - lastPollMs));
@@ -210,11 +232,13 @@ export function createTrackerServer(config, deps = {}) {
         return;
       }
 
+      refreshConfigIfChanged();
+
       // Section 3.2: Optional defense-in-depth Cloudflare Access header verification.
-      if (config.require_cf_access_headers) {
+      if (activeConfig.require_cf_access_headers) {
         const jwtAssertion = req.headers["cf-access-jwt-assertion"];
         const clientId = req.headers["cf-access-client-id"];
-        const expectedId = config.expected_cf_access_client_id;
+        const expectedId = activeConfig.expected_cf_access_client_id;
         const validClientId = expectedId ? clientId === expectedId : Boolean(clientId);
         if (!jwtAssertion && !validClientId) {
           sendJson(res, 403, { error: "cf_access_required" });
@@ -351,7 +375,7 @@ async function main() {
   const config = loadServerConfig(cfgPath);
   const host = config.host || "127.0.0.1";
   const port = Number(config.port || 8787);
-  const app = createTrackerServer(config);
+  const app = createTrackerServer(config, { configFilePath: cfgPath });
 
   await new Promise((resolve, reject) => {
     app.server.once("error", reject);
