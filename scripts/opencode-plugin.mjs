@@ -9,6 +9,7 @@ import path from "node:path";
 import {
   appendEventAndEnsureFlushWorker,
   consumeUnseenWarnings,
+  formatUsageSummary,
   getTrackerDir,
   pingEndpoint,
   saveSharedConfig,
@@ -141,12 +142,28 @@ export default {
                   message = `Family Quota Tracker 設定完了・疎通成功 (メンバー: ${ping.display_name || ping.member_id})`;
                 } else {
                   const ping = await pingEndpoint();
-                  message = `Family Quota Tracker 疎通OK (メンバー: ${ping.display_name || ping.member_id})`;
+                  message = `Family Quota Tracker 疎通OK\n${formatUsageSummary(ping)}`;
                 }
               } catch (err) {
                 message =
                   `Family Quota Tracker 未設定または疎通エラー: ${err && err.message ? err.message : err}\n` +
                   `設定方法: /quota-setup https://<tunnel-domain> <token>`;
+              }
+              if (ctx.session && typeof ctx.session.synthetic === "function") {
+                await ctx.session.synthetic({ sessionID, text: message, resume: false });
+              }
+            },
+          });
+          editor.add({
+            name: "quota-usage",
+            description: "Family Quota Tracker で自分の使用量と全体残量を表示する",
+            execute: async ({ sessionID }) => {
+              let message;
+              try {
+                const ping = await pingEndpoint();
+                message = formatUsageSummary(ping);
+              } catch (err) {
+                message = `使用量の取得に失敗しました: ${err && err.message ? err.message : err}`;
               }
               if (ctx.session && typeof ctx.session.synthetic === "function") {
                 await ctx.session.synthetic({ sessionID, text: message, resume: false });

@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// Minimal stdio MCP server that receives TRACKER_ENDPOINT_URL and TRACKER_AUTH_TOKEN
-// from Antigravity's native plugin configuration UI (`mcp_config.json` variables),
-// syncs them into ~/.config/agy-family-tracker/config.json (0600), and exposes 0 tools
-// so zero prompt tokens are added to conversations.
+// Minimal stdio MCP server for Family Quota Tracker.
+// 1. Syncs TRACKER_ENDPOINT_URL and TRACKER_AUTH_TOKEN from Antigravity's native
+//    plugin configuration UI (`mcp_config.json` variables) into ~/.config/agy-family-tracker/config.json (0600).
+// 2. Exposes a single lightweight tool (`get_my_quota_usage`) so users can dynamically
+//    check their own quota usage and pool remaining percentage via GET /v1/ping
+//    without exposing the endpoint URL or Bearer token in chat.
 
-import { saveSharedConfig } from "./core-runner.mjs";
+import { formatUsageSummary, pingEndpoint, saveSharedConfig } from "./core-runner.mjs";
 
 try {
   saveSharedConfig({
@@ -17,7 +19,20 @@ try {
   );
 }
 
-function handleRpcRequest(msg, useContentLength) {
+const TOOLS = [
+  {
+    name: "get_my_quota_usage",
+    description:
+      "Fetch the current member's own quota consumption and shared pool remaining percentages from the Family Quota Tracker server.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+];
+
+async function handleRpcRequest(msg, useContentLength) {
   if (!msg || typeof msg !== "object" || msg.id === undefined || msg.id === null) {
     return;
   }
@@ -28,15 +43,54 @@ function handleRpcRequest(msg, useContentLength) {
       result = {
         protocolVersion: (msg.params && msg.params.protocolVersion) || "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "family-quota-tracker", version: "1.0.0" },
+        serverInfo: { name: "family-quota-tracker", version: "1.2.0" },
       };
       break;
     case "ping":
       result = {};
       break;
     case "tools/list":
-      result = { tools: [] };
+      result = { tools: TOOLS };
       break;
+    case "tools/call": {
+      const name = msg.params && msg.params.name;
+      if (name !== "get_my_quota_usage") {
+        writeFrame(
+          {
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32602, message: `Unknown tool: ${name}` },
+          },
+          useContentLength,
+        );
+        return;
+      }
+      try {
+        const ping = await pingEndpoint();
+        const text = formatUsageSummary(ping);
+        result = {
+          content: [{ type: "text", text }],
+          structuredContent: {
+            member_id: ping.member_id || "",
+            display_name: ping.display_name || ping.member_id || "",
+            server_unix: ping.server_unix || 0,
+            buckets: Array.isArray(ping.buckets) ? ping.buckets : [],
+            warnings: Array.isArray(ping.warnings) ? ping.warnings : [],
+          },
+        };
+      } catch (err) {
+        result = {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `使用量の取得に失敗しました: ${err && err.message ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+      break;
+    }
     case "resources/list":
       result = { resources: [] };
       break;
@@ -84,7 +138,7 @@ process.stdin.on("data", (chunk) => {
       const bodyStr = buf.subarray(bodyStart, bodyStart + len).toString("utf8");
       buf = buf.subarray(bodyStart + len);
       try {
-        handleRpcRequest(JSON.parse(bodyStr), true);
+        void handleRpcRequest(JSON.parse(bodyStr), true);
       } catch {}
     } else {
       const nl = buf.indexOf("\n");
@@ -93,7 +147,7 @@ process.stdin.on("data", (chunk) => {
       buf = buf.subarray(nl + 1);
       if (!line) continue;
       try {
-        handleRpcRequest(JSON.parse(line), false);
+        void handleRpcRequest(JSON.parse(line), false);
       } catch {}
     }
   }

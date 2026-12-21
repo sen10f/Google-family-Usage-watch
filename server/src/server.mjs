@@ -19,6 +19,91 @@ const WEEKLY_LABELS = {
   "3p-weekly": "Claude / GPT Weekly",
 };
 
+const BUCKET_META = {
+  "gemini-5h": { family: "Gemini", windowTag: "5h" },
+  "gemini-weekly": { family: "Gemini", windowTag: "7d" },
+  "3p-5h": { family: "Claude / GPT", windowTag: "5h" },
+  "3p-weekly": { family: "Claude / GPT", windowTag: "7d" },
+};
+
+const BUCKET_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
+
+function windowStartForSnapshot(snap, nowUnix) {
+  const isWeekly =
+    snap.window === "weekly" || String(snap.bucket_id || "").endsWith("-weekly");
+  const spanSec = isWeekly ? 7 * 86400 : 5 * 3600;
+  if (snap.reset_time) {
+    const resetSec = Math.round(Date.parse(String(snap.reset_time)) / 1000);
+    if (Number.isFinite(resetSec) && resetSec > 0) {
+      return Math.min(nowUnix, resetSec - spanSec);
+    }
+  }
+  return nowUnix - spanSec;
+}
+
+function formatCompactCountdown(resetIso, nowUnix) {
+  if (!resetIso) return "";
+  const resetSec = Math.round(Date.parse(String(resetIso)) / 1000);
+  if (!Number.isFinite(resetSec)) return "";
+  const diff = Math.max(0, resetSec - nowUnix);
+  const days = Math.floor(diff / 86400);
+  const hours = Math.floor((diff % 86400) / 3600);
+  const mins = Math.floor((diff % 3600) / 60);
+  if (days > 0) return `${days}d ${String(hours).padStart(2, "0")}h`;
+  if (hours > 0) return `${hours}h ${String(mins).padStart(2, "0")}m`;
+  return `${mins}m`;
+}
+
+export function collectMemberUsageBuckets(
+  store,
+  memberId,
+  nowUnix = Math.round(Date.now() / 1000),
+) {
+  const snapshots = store.getAllLatestSnapshots();
+  const snapMap = new Map(snapshots.map((s) => [s.bucket_id, s]));
+  const ordered = [
+    ...BUCKET_ORDER.map((id) => snapMap.get(id)).filter(Boolean),
+    ...snapshots.filter((s) => !BUCKET_ORDER.includes(s.bucket_id)),
+  ];
+
+  return ordered.map((s) => {
+    const remFrac = Math.max(0, Math.min(1, Number(s.remaining_fraction) || 0));
+    const remPct = remFrac * 100;
+    const totalUsedPct = Math.max(0, Math.min(100, 100 - remPct));
+
+    const since = windowStartForSnapshot(s, nowUnix);
+    const rows = store.getConsumptionForBucketSince(s.bucket_id, since);
+
+    let rawUserSum = 0;
+    let rawMember = 0;
+    for (const r of rows) {
+      const d = Math.max(0, Number(r.total_delta_pct) || 0);
+      if (d <= 0 || r.member_id === "unattributed") continue;
+      rawUserSum += d;
+      if (r.member_id === memberId) rawMember += d;
+    }
+
+    const scale = rawUserSum > totalUsedPct && rawUserSum > 0 ? totalUsedPct / rawUserSum : 1;
+    const myUsedPct = rawMember * scale;
+    const meta = BUCKET_META[s.bucket_id] || {
+      family: s.bucket_id,
+      windowTag: s.window || "",
+    };
+
+    return {
+      bucket_id: s.bucket_id,
+      family: meta.family,
+      window: s.window || "",
+      window_tag: meta.windowTag,
+      my_used_pct: Number(myUsedPct.toFixed(1)),
+      total_used_pct: Number(totalUsedPct.toFixed(1)),
+      remaining_pct: Number(remPct.toFixed(1)),
+      reset_time: s.reset_time || "",
+      reset_in: formatCompactCountdown(s.reset_time, nowUnix),
+    };
+  });
+}
+
 function weeklyWindowStart(snap, nowUnix) {
   const spanSec = 7 * 86400;
   if (snap.reset_time) {
@@ -343,11 +428,13 @@ export function createTrackerServer(config, deps = {}) {
           member.member_id,
           nowUnix,
         );
+        const buckets = collectMemberUsageBuckets(store, member.member_id, nowUnix);
         sendJson(res, 200, {
           ok: true,
           member_id: member.member_id,
           display_name: member.display_name,
           server_unix: nowUnix,
+          buckets,
           warnings,
         });
         return;

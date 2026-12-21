@@ -494,6 +494,30 @@ export async function pingEndpoint(config = loadConfig()) {
   }
 }
 
+export function formatUsageSummary(ping) {
+  const member = (ping && (ping.display_name || ping.member_id)) || "unknown";
+  const buckets = Array.isArray(ping && ping.buckets) ? ping.buckets : [];
+  const warnings = Array.isArray(ping && ping.warnings) ? ping.warnings : [];
+
+  const lines = [`メンバー: ${member}`];
+  if (buckets.length === 0) {
+    lines.push("クォータ情報: 取得中（またはサーバー未対応）");
+  } else {
+    for (const b of buckets) {
+      const label = b.window_tag ? `${b.family || b.bucket_id} (${b.window_tag})` : (b.family || b.bucket_id);
+      const myPct = Number(b.my_used_pct ?? 0).toFixed(1);
+      const totalPct = Number(b.total_used_pct ?? 0).toFixed(1);
+      const remPct = Number(b.remaining_pct ?? 0).toFixed(1);
+      const reset = b.reset_in ? ` / リセットまで ${b.reset_in}` : "";
+      lines.push(`- ${label}: 自分 ${myPct}% / 全体使用 ${totalPct}% / 残り ${remPct}%${reset}`);
+    }
+  }
+  for (const w of warnings) {
+    if (w && w.message) lines.push(`⚠️ ${w.message}`);
+  }
+  return lines.join("\n");
+}
+
 function parseArgs(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
@@ -503,6 +527,7 @@ function parseArgs(argv) {
     else if (a === "--enqueue-bg") out.mode = "enqueue-bg";
     else if (a === "--flush") out.mode = "flush";
     else if (a === "--ping") out.mode = "ping";
+    else if (a === "--usage") out.mode = "usage";
     else if (a === "--configure") out.mode = "configure";
     else if (a === "--client") out.client = argv[++i];
     else if (a === "--bucket") out.bucket = argv[++i];
@@ -594,6 +619,12 @@ async function main() {
   if (args.mode === "ping") {
     const ping = await pingEndpoint();
     console.log(JSON.stringify(ping));
+    return;
+  }
+
+  if (args.mode === "usage") {
+    const ping = await pingEndpoint();
+    console.log(formatUsageSummary(ping));
   }
 }
 
@@ -603,7 +634,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(SELF_PATH)
       process.stdout.write("{}\n");
       process.exit(0);
     }
-    if (process.argv.includes("--ping") || process.argv.includes("--configure")) {
+    if (
+      process.argv.includes("--ping") ||
+      process.argv.includes("--usage") ||
+      process.argv.includes("--configure")
+    ) {
       console.error(err && err.message ? err.message : String(err));
       process.exit(1);
     }

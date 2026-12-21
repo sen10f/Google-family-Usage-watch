@@ -46,7 +46,7 @@ test("1. Antigravity official `agy plugin validate --strict` & native MCP variab
     assert.equal(report.name, "family-quota-tracker");
     assert.equal(report.components.hooks, 1);
     assert.equal(report.components.mcpServers, 1);
-    assert.equal(report.components.skills, 1);
+    assert.equal(report.components.skills, 2);
     const badFindings = (report.findings || []).filter(
       (f) => f.severity === "error" || f.severity === "warning",
     );
@@ -91,7 +91,8 @@ test("1. Antigravity official `agy plugin validate --strict` & native MCP variab
     child.kill();
 
     assert.equal(lines.length, 2);
-    assert.deepEqual(lines[1].result, { tools: [] });
+    assert.equal(lines[1].result.tools.length, 1);
+    assert.equal(lines[1].result.tools[0].name, "get_my_quota_usage");
 
     const cfgPath = path.join(tmpDir, "config.json");
     assert.equal(fs.existsSync(cfgPath), true);
@@ -409,7 +410,7 @@ test("4. OpenCode standard options + /quota-setup command + bucket attribution &
   process.env.AGY_TRACKER_DEBOUNCE_MS = "80";
 
   try {
-    let registeredCommand = null;
+    const registeredCommands = new Map();
     const synthetics = [];
 
     const cleanup = await opencodePlugin.setup({
@@ -422,7 +423,7 @@ test("4. OpenCode standard options + /quota-setup command + bucket attribution &
         async transform(cb) {
           cb({
             add(def) {
-              registeredCommand = def;
+              registeredCommands.set(def.name, def);
             },
           });
         },
@@ -453,10 +454,13 @@ test("4. OpenCode standard options + /quota-setup command + bucket attribution &
       },
     });
 
-    // Test `/quota-setup` status command in OpenCode
-    assert.ok(registeredCommand);
-    await registeredCommand.execute({ sessionID: "ses_1", prompt: { text: "" } });
+    // Test `/quota-setup` & `/quota-usage` commands in OpenCode
+    assert.ok(registeredCommands.has("quota-setup"));
+    assert.ok(registeredCommands.has("quota-usage"));
+    await registeredCommands.get("quota-setup").execute({ sessionID: "ses_1", prompt: { text: "" } });
     assert.ok(synthetics[0].includes("Alice"));
+    await registeredCommands.get("quota-usage").execute({ sessionID: "ses_1", prompt: { text: "" } });
+    assert.ok(synthetics[1].includes("Alice"));
 
     await sleep(500);
     cleanup();
@@ -628,6 +632,125 @@ test("5. Client-side warning when member consumes >= 25% of weekly quota (dedupl
       encoding: "utf8",
     });
     assert.equal(runWarnDup.stdout.trim(), "{}");
+  } finally {
+    await app.shutdown();
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("6. Strict minimal routes (404 outside ping/heartbeat) & dynamic MCP get_my_quota_usage", async () => {
+  const store = openDatabase(":memory:");
+  const now = Math.round(Date.now() / 1000);
+  const resetIso = new Date((now + 3 * 86400) * 1000).toISOString();
+
+  store.insertSnapshot({
+    cycle_id: 1,
+    sampled_unix: now,
+    bucket_id: "gemini-weekly",
+    window: "weekly",
+    remaining_fraction: 0.65,
+    reset_time: resetIso,
+  });
+  store.insertConsumption({
+    cycle_id: 1,
+    logged_unix: now,
+    window_start_unix: now,
+    window_end_unix: now,
+    bucket_id: "gemini-weekly",
+    member_id: "alice",
+    client: "antigravity",
+    delta_pct: 10.0,
+    invocation_count: 1,
+  });
+  store.insertConsumption({
+    cycle_id: 1,
+    logged_unix: now,
+    window_start_unix: now,
+    window_end_unix: now,
+    bucket_id: "gemini-weekly",
+    member_id: "bob",
+    client: "antigravity",
+    delta_pct: 25.0,
+    invocation_count: 1,
+  });
+
+  const app = createTrackerServer(
+    {
+      db_path: ":memory:",
+      post_heartbeat_poll_delay_ms: 0,
+      members: {
+        tok_alice: { member_id: "alice", display_name: "Alice" },
+        tok_bob: { member_id: "bob", display_name: "Bob" },
+      },
+    },
+    { store, disableBackgroundTimer: true, quotaFetcher: async () => [] },
+  );
+
+  const baseUrl = await listenEphemeral(app.server);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mcp-usage-"));
+  try {
+    // Non-essential routes MUST stay strictly 404 (no exposed UI or extra API surface)
+    assert.equal((await fetch(`${baseUrl}/`)).status, 404);
+    assert.equal((await fetch(`${baseUrl}/ui`)).status, 404);
+    assert.equal((await fetch(`${baseUrl}/v1/usage`)).status, 404);
+    assert.equal((await fetch(`${baseUrl}/admin`)).status, 404);
+
+    // /v1/ping returns only the authenticated member's usage + pool remaining
+    const resAlice = await fetch(`${baseUrl}/v1/ping`, {
+      headers: { Authorization: "Bearer tok_alice" },
+    });
+    assert.equal(resAlice.status, 200);
+    const aliceBody = await resAlice.json();
+    assert.equal(aliceBody.member_id, "alice");
+    assert.equal(aliceBody.buckets.length, 1);
+    assert.equal(aliceBody.buckets[0].my_used_pct, 10);
+    assert.equal(aliceBody.buckets[0].total_used_pct, 35);
+    assert.equal(aliceBody.buckets[0].remaining_pct, 65);
+    assert.equal(JSON.stringify(aliceBody).includes("bob"), false);
+
+    // Plugin MCP server dynamically fetches Alice's usage without leaking token or URL
+    const child = spawn(process.execPath, [MCP_CONFIG_SRC], {
+      env: {
+        ...process.env,
+        AGY_FAMILY_TRACKER_DIR: tmpDir,
+        TRACKER_ENDPOINT_URL: baseUrl,
+        TRACKER_AUTH_TOKEN: "tok_alice",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const responses = [];
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      for (const l of chunk.split("\n")) {
+        if (l.trim()) responses.push(JSON.parse(l));
+      }
+    });
+
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "get_my_quota_usage", arguments: {} },
+      }) + "\n",
+    );
+
+    for (let i = 0; i < 20 && responses.length === 0; i++) {
+      await sleep(50);
+    }
+    child.kill();
+
+    assert.equal(responses.length, 1);
+    assert.equal(responses[0].result.isError, undefined);
+    const text = responses[0].result.content[0].text;
+    assert.ok(text.includes("Alice"));
+    assert.ok(text.includes("自分 10.0%"));
+    assert.ok(text.includes("残り 65.0%"));
+    assert.equal(text.includes("tok_alice"), false);
+    assert.equal(text.includes(baseUrl), false);
+    assert.equal(text.includes("Bob"), false);
   } finally {
     await app.shutdown();
     store.close();
